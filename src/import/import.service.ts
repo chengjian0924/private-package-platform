@@ -23,6 +23,7 @@ import { StorageService } from '../storage/storage.service';
 import { SecurityService } from '../security/security.service';
 import type { SecurityFinding } from '../security/types';
 import { getConfig } from '../config/config';
+import { variantKeyFromFilename } from '../packages/variant-key';
 
 interface BatchRow {
   id: string;
@@ -46,6 +47,7 @@ interface ItemRow {
   ecosystem: Ecosystem;
   name: string;
   version: string;
+  arch_key: string;
   file_path: string | null;
   sha256: string | null;
   status: string;
@@ -143,6 +145,7 @@ export class ImportService {
       ecosystem: Ecosystem;
       name: string;
       version: string;
+      archKey: string;
       sha256: string;
       sizeBytes: number;
       file: UploadFileInput;
@@ -180,8 +183,8 @@ export class ImportService {
 
     // 排序后再摘要：同内容不同上传顺序应算同一批，否则「先传 A 再传 B」与「先 B 后 A」会被当成两批
     const fingerprint = identified
-      .map((i) => [i.filename, i.ecosystem, i.name, i.version, i.sha256, i.sizeBytes])
-      .sort((a, b) => String(a[0]).localeCompare(String(b[0])) || String(a[4]).localeCompare(String(b[4])));
+      .map((i) => [i.filename, i.ecosystem, i.name, i.version, i.archKey, i.sha256, i.sizeBytes])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])) || String(a[5]).localeCompare(String(b[5])));
     const manifestHash = sha256Hex(
       JSON.stringify({ v: 1, targets, items: fingerprint, unrecognized: failed.map((f) => f.filename).sort() }),
     );
@@ -243,14 +246,15 @@ export class ImportService {
           : await this.storage.saveBatchFile(id, item.filename, item.file.buffer as Buffer);
         // storedFile 直接落库：自动模式不需要靠文件名再匹配一次
         this.db.run(
-          `INSERT INTO import_batch_items (id, batch_id, item_no, ecosystem, name, version, file_path, sha256, status, reason_codes, detail)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+          `INSERT INTO import_batch_items (id, batch_id, item_no, ecosystem, name, version, arch_key, file_path, sha256, status, reason_codes, detail)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
           randomUUID(),
           id,
           itemNo,
           item.ecosystem,
           item.name,
           item.version,
+          item.archKey,
           item.filename,
           null,
           'PENDING',
@@ -273,7 +277,7 @@ export class ImportService {
     const byEcosystem: Record<string, number> = {};
     for (const item of created) {
       byEcosystem[item.ecosystem] = (byEcosystem[item.ecosystem] || 0) + 1;
-      if (this.packages.findVersion(item.ecosystem, item.name, item.version)) existingCount += 1;
+      if (this.packages.findVersion(item.ecosystem, item.name, item.version, item.archKey)) existingCount += 1;
       else newCount += 1;
     }
 
@@ -309,6 +313,7 @@ export class ImportService {
     ecosystem: Ecosystem;
     name: string;
     version: string;
+    archKey: string;
   }> {
     const filename = (file.filename || '').split('/').pop() || file.filename;
     const lower = filename.toLowerCase();
@@ -319,19 +324,37 @@ export class ImportService {
         throw new Error(`npm 包解析失败：${(err as Error).message}`);
       });
       if (!manifest.name || !manifest.version) throw new Error('package.json 缺少 name 或 version');
-      return { filename, ecosystem: 'npm', name: manifest.name, version: manifest.version };
+      return {
+        filename,
+        ecosystem: 'npm',
+        name: manifest.name,
+        version: manifest.version,
+        archKey: variantKeyFromFilename('npm', filename),
+      };
     }
 
     if (lower.endsWith('.whl')) {
       const info = parseWheelFilename(filename);
       if (!info || !info.name || !info.version) throw new Error('wheel 文件名不符合规范，无法识别包名/版本');
-      return { filename, ecosystem: 'pypi', name: info.name, version: info.version };
+      return {
+        filename,
+        ecosystem: 'pypi',
+        name: info.name,
+        version: info.version,
+        archKey: variantKeyFromFilename('pypi', filename),
+      };
     }
 
     if (lower.endsWith('.tar.gz')) {
       const info = parseSdistFilename(filename);
       if (!info) throw new Error('sdist 文件名缺少名称或版本，无法识别');
-      return { filename, ecosystem: 'pypi', name: info.name, version: info.version };
+      return {
+        filename,
+        ecosystem: 'pypi',
+        name: info.name,
+        version: info.version,
+        archKey: variantKeyFromFilename('pypi', filename),
+      };
     }
 
     if (lower.endsWith('.zip')) {
@@ -395,7 +418,9 @@ export class ImportService {
         continue;
       }
 
-      const existsInRegistry = Boolean(this.packages.findVersion(item.ecosystem, item.name, item.version));
+      const existsInRegistry = Boolean(
+        this.packages.findVersion(item.ecosystem, item.name, item.version, item.arch_key),
+      );
 
       let outcome;
       if (item.ecosystem === 'npm') {
@@ -469,6 +494,7 @@ export class ImportService {
         ecosystem: item.ecosystem,
         name: item.name,
         version: item.version,
+        archKey: item.arch_key,
         status: item.status,
         sha256: item.sha256,
         reasonCodes: safeJson<string[]>(item.reason_codes, []),
@@ -628,6 +654,7 @@ export class ImportService {
           ecosystem: item.ecosystem,
           name: item.name,
           version: item.version,
+          archKey: item.arch_key,
           filename: (item.file_path || '').split('/').pop() || `${item.name}-${item.version}`,
           sha256: stored.sha256,
           sizeBytes: stored.size,
@@ -713,6 +740,7 @@ export class ImportService {
           ecosystem: item.ecosystem as InsertVersionInput['ecosystem'],
           name: item.name,
           version: item.version,
+          archKey: item.arch_key,
           filename: (item.file_path || '').split('/').pop() || `${item.name}-${item.version}`,
           sha256: stored.sha256,
           sizeBytes: stored.size,
@@ -784,6 +812,7 @@ export class ImportService {
         ecosystem: item.ecosystem,
         name: item.name,
         version: item.version,
+        archKey: item.arch_key,
         filePath: item.file_path,
         sha256: item.sha256,
         status: item.status,
@@ -812,9 +841,9 @@ export class ImportService {
     if (format === 'json') return { contentType: 'application/json', body: raw.toString('utf8') };
 
     const report = JSON.parse(raw.toString('utf8')) as {
-      items: { itemNo: number; ecosystem: string; name: string; version: string; status: string; reasonCodes: string[]; issues: { message: string }[] }[];
+      items: { itemNo: number; ecosystem: string; name: string; version: string; archKey?: string; status: string; reasonCodes: string[]; issues: { message: string }[] }[];
     };
-    const header = 'itemNo,ecosystem,name,version,status,reasonCodes,message';
+    const header = 'itemNo,ecosystem,name,version,status,reasonCodes,message,archKey';
     const lines = report.items.map((item) =>
       [
         item.itemNo,
@@ -824,6 +853,7 @@ export class ImportService {
         item.status,
         item.reasonCodes.join('|'),
         item.issues.map((i) => i.message).join('；'),
+        item.archKey || 'any',
       ]
         .map(csvCell)
         .join(','),

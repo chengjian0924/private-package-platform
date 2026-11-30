@@ -3,8 +3,35 @@ import * as fs from 'node:fs';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { getConfig } from '../config/config';
 import { fallbackPypiVersionKey, pep440VersionKey } from '../packages/pep440';
+import { ANY_ARCH_KEY, variantKeyFromRow } from '../packages/variant-key';
 
 export type DbRow = Record<string, unknown>;
+
+/**
+ * package_versions 表定义抽出来：SCHEMA 和存量库重建共用同一份，
+ * 避免「新建库有变体键、老库重建后没有」这种漂移。
+ */
+const PACKAGE_VERSIONS_DDL = `CREATE TABLE IF NOT EXISTS package_versions (
+  id TEXT PRIMARY KEY,
+  package_id TEXT NOT NULL,
+  version TEXT NOT NULL,
+  normalized_version TEXT NOT NULL,
+  -- 构件变体键：npm 恒为 'any'；PyPI wheel 由 python/abi/platform 标签归一得到
+  arch_key TEXT NOT NULL DEFAULT 'any',
+  filename TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  storage_key TEXT NOT NULL,
+  metadata TEXT,
+  compatibility TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  uploader_id TEXT,
+  source TEXT NOT NULL,
+  signature TEXT,
+  created_at TEXT NOT NULL,
+  deleted_at TEXT,
+  UNIQUE(package_id, normalized_version, arch_key)
+)`;
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -78,25 +105,7 @@ CREATE TABLE IF NOT EXISTS packages (
   UNIQUE(ecosystem, normalized_name)
 );
 
-CREATE TABLE IF NOT EXISTS package_versions (
-  id TEXT PRIMARY KEY,
-  package_id TEXT NOT NULL,
-  version TEXT NOT NULL,
-  normalized_version TEXT NOT NULL,
-  filename TEXT NOT NULL,
-  sha256 TEXT NOT NULL,
-  size_bytes INTEGER NOT NULL,
-  storage_key TEXT NOT NULL,
-  metadata TEXT,
-  compatibility TEXT,
-  status TEXT NOT NULL DEFAULT 'active',
-  uploader_id TEXT,
-  source TEXT NOT NULL,
-  signature TEXT,
-  created_at TEXT NOT NULL,
-  deleted_at TEXT,
-  UNIQUE(package_id, normalized_version)
-);
+${PACKAGE_VERSIONS_DDL};
 CREATE INDEX IF NOT EXISTS idx_versions_pkg ON package_versions(package_id);
 
 CREATE TABLE IF NOT EXISTS import_batches (
@@ -124,6 +133,8 @@ CREATE TABLE IF NOT EXISTS import_batch_items (
   ecosystem TEXT NOT NULL,
   name TEXT NOT NULL,
   version TEXT NOT NULL,
+  -- 构件变体键：同一 name+version 的不同架构 wheel 在批次内也是独立条目
+  arch_key TEXT NOT NULL DEFAULT 'any',
   file_path TEXT,
   sha256 TEXT,
   status TEXT NOT NULL,
@@ -369,7 +380,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   /** 轻量列迁移：CREATE TABLE IF NOT EXISTS 不会补列，存量库在此补齐 */
   private migrate(): void {
+    // 必须先重建版本表：老库的 UNIQUE(package_id, normalized_version) 不允许同版本多架构共存。
+    // 重建会保留全部旧行并补上 arch_key，后续逻辑才能按变体判重。
+    this.migrateVariantKeys();
     this.ensureColumn('package_versions', 'signature', 'TEXT');
+    this.ensureColumn('import_batch_items', 'arch_key', "TEXT NOT NULL DEFAULT 'any'");
     this.ensureColumn('security_scans', 'signature', 'TEXT');
     this.ensureColumn('security_scans', 'rule_version', 'TEXT');
     this.ensureColumn('security_scans', 'advisory_snapshot_id', 'TEXT');
@@ -404,6 +419,107 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     this.db.exec(
       'CREATE INDEX IF NOT EXISTS idx_missing_source ON missing_dependencies(source, last_seen_at)',
     );
+  }
+
+  /**
+   * 变体键迁移：老库的 UNIQUE(package_id, normalized_version) 拒绝同版本多架构。
+   * SQLite 不能直接改唯一约束，只能建新表 → 拷行 → 换名；全程在事务内完成，
+   * 多进程同时启动时先拿到 BEGIN IMMEDIATE 的进程重建，其余进程醒来看到新索引直接跳过。
+   */
+  private migrateVariantKeys(): void {
+    const columns = this.db.prepare('PRAGMA table_info(package_versions)').all() as { name: string }[];
+    const hasArchColumn = columns.some((col) => col.name === 'arch_key');
+    if (hasArchColumn && this.hasUniqueIndex(['package_id', 'normalized_version', 'arch_key'])) return;
+
+    this.logger.warn('版本表缺少构件变体键，正在重建以兼容同版本多架构');
+    this.tx(() => {
+      const currentColumns = this.db.prepare('PRAGMA table_info(package_versions)').all() as { name: string }[];
+      if (!currentColumns.some((col) => col.name === 'arch_key')) {
+        this.db.exec(`ALTER TABLE package_versions ADD COLUMN arch_key TEXT NOT NULL DEFAULT '${ANY_ARCH_KEY}'`);
+      }
+
+      const rows = this.all<{
+        id: string;
+        package_id: string;
+        version: string;
+        normalized_version: string;
+        filename: string;
+        sha256: string;
+        size_bytes: number;
+        storage_key: string;
+        metadata: string | null;
+        compatibility: string | null;
+        status: string;
+        uploader_id: string | null;
+        source: string;
+        signature: string | null;
+        created_at: string;
+        deleted_at: string | null;
+        ecosystem: string | null;
+      }>(
+        // LEFT JOIN：历史脏数据里可能有失去包壳的版本行，迁移不能顺手把它们吞掉
+        `SELECT v.*, p.ecosystem FROM package_versions v
+         LEFT JOIN packages p ON p.id = v.package_id`,
+      );
+
+      this.db.exec(
+        PACKAGE_VERSIONS_DDL.replace(
+          'CREATE TABLE IF NOT EXISTS package_versions',
+          'CREATE TABLE package_versions_arch_migration',
+        ),
+      );
+      for (const row of rows) {
+        this.run(
+          `INSERT INTO package_versions_arch_migration
+           (id, package_id, version, normalized_version, arch_key, filename, sha256, size_bytes,
+            storage_key, metadata, compatibility, status, uploader_id, source, signature, created_at, deleted_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          row.id,
+          row.package_id,
+          row.version,
+          row.normalized_version,
+          variantKeyFromRow({
+            ecosystem:
+              row.ecosystem ?? (/\.tgz$/i.test(row.filename) ? 'npm' : 'pypi'),
+            filename: row.filename,
+            metadata: row.metadata,
+            compatibility: row.compatibility,
+          }),
+          row.filename,
+          row.sha256,
+          row.size_bytes,
+          row.storage_key,
+          row.metadata,
+          row.compatibility,
+          row.status,
+          row.uploader_id,
+          row.source,
+          row.signature,
+          row.created_at,
+          row.deleted_at,
+        );
+      }
+      this.db.exec('DROP TABLE package_versions');
+      this.db.exec('ALTER TABLE package_versions_arch_migration RENAME TO package_versions');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_versions_pkg ON package_versions(package_id)');
+    });
+    this.logger.log('版本表重建完成：唯一键已改为 (package_id, normalized_version, arch_key)');
+  }
+
+  private hasUniqueIndex(columns: string[]): boolean {
+    const indexes = this.all<{ name: string; unique: number; origin: string }>('PRAGMA index_list(package_versions)');
+    return indexes.some(
+      (index) =>
+        index.unique === 1 &&
+        index.origin === 'u' &&
+        this.indexColumns(index.name).join(',') === columns.join(','),
+    );
+  }
+
+  private indexColumns(indexName: string): string[] {
+    return (this.db.prepare(`PRAGMA index_info(${indexName})`).all() as { seqno: number; name: string }[])
+      .sort((a, b) => a.seqno - b.seqno)
+      .map((column) => column.name);
   }
 
   /**

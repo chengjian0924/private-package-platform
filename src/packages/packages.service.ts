@@ -8,6 +8,7 @@ import { DatabaseService, isUniqueViolation } from '../db/database.service';
 import { isValidName, normalizeName, type Ecosystem } from './names';
 import { fallbackPypiVersionKey, pep440VersionKey } from './pep440';
 import { pickNpmMetadata } from './npm-metadata';
+import { ANY_ARCH_KEY } from './variant-key';
 import { SecurityService, type GateResult } from '../security/security.service';
 import { StorageService } from '../storage/storage.service';
 import { getConfig } from '../config/config';
@@ -32,6 +33,8 @@ export interface VersionRow {
   package_id: string;
   version: string;
   normalized_version: string;
+  /** 构件变体键：npm 恒为 any；PyPI 由 wheel 标签归一得到 */
+  arch_key: string;
   filename: string;
   sha256: string;
   size_bytes: number;
@@ -51,6 +54,8 @@ export interface InsertVersionInput {
   ecosystem: Ecosystem;
   name: string;
   version: string;
+  /** 不传时按 any 处理；PyPI wheel 调用方必须从文件名推导后传入 */
+  archKey?: string;
   filename: string;
   sha256: string;
   sizeBytes: number;
@@ -77,6 +82,16 @@ export function normalizeVersion(ecosystem: Ecosystem, version: string): string 
   // 由 UNIQUE(package_id, normalized_version) 保证同一个包版本只允许存在一个。
   // 非法版本回退到历史口径，真正的拦截交给校验层的 PKG_VERSION_INVALID。
   return pep440VersionKey(version) ?? fallbackPypiVersionKey(version);
+}
+
+/**
+ * npm 一个版本只有一个 tarball，架构差异只是元数据，统一落 any；
+ * PyPI 的变体键由导入/上传侧从 wheel 文件名生成，这里只做兜底归一。
+ */
+export function normalizeArchKey(ecosystem: Ecosystem, archKey?: string): string {
+  if (ecosystem === 'npm') return ANY_ARCH_KEY;
+  const normalized = (archKey || '').trim().toLowerCase();
+  return normalized || ANY_ARCH_KEY;
 }
 
 @Injectable()
@@ -196,7 +211,12 @@ export class PackagesService {
   }
 
   async insertVersion(input: InsertVersionInput, options?: InsertVersionOptions): Promise<VersionRow> {
-    const normalizedVersion = this.assertNotDuplicate(input.ecosystem, input.name, input.version);
+    const normalizedVersion = this.assertNotDuplicate(
+      input.ecosystem,
+      input.name,
+      input.version,
+      normalizeArchKey(input.ecosystem, input.archKey),
+    );
     const gate = options?.skipSecurityScan ? null : await this.prepareScan(input);
     return this.insertVersionSync(input, normalizedVersion, gate);
   }
@@ -215,7 +235,12 @@ export class PackagesService {
       items.map(({ input, gate }, index) => {
         const row = this.insertVersionSync(
           input,
-          this.assertNotDuplicate(input.ecosystem, input.name, input.version),
+          this.assertNotDuplicate(
+            input.ecosystem,
+            input.name,
+            input.version,
+            normalizeArchKey(input.ecosystem, input.archKey),
+          ),
           gate,
         );
         onInserted?.(row, index);
@@ -257,18 +282,26 @@ export class PackagesService {
   }
 
   /** 查重：放在扫描之前，避免重复上传白白消耗扫描资源；返回归一化版本号。npm 多版本预检也会调用 */
-  assertNotDuplicate(ecosystem: Ecosystem, name: string, version: string): string {
+  assertNotDuplicate(
+    ecosystem: Ecosystem,
+    name: string,
+    version: string,
+    archKey: string = ANY_ARCH_KEY,
+  ): string {
     const normalizedVersion = normalizeVersion(ecosystem, version);
     if (!normalizedVersion) throw new ApiError('PKG_VERSION_INVALID', { version });
     if (!isValidName(ecosystem, name)) throw new ApiError('PKG_NAME_INVALID', { name });
+    const normalizedArch = normalizeArchKey(ecosystem, archKey);
 
     const existingPkg = this.findPackage(ecosystem, name);
     if (existingPkg) {
-      // 已删除版本仍占着 UNIQUE(package_id, normalized_version)：命中时提示去恢复，而不是让用户改版本号
+      // 已删除变体仍占着 UNIQUE(package_id, normalized_version, arch_key)：提示去恢复，而不是让用户改版本号
       const existing = this.db.get<{ id: string; deleted_at: string | null }>(
-        'SELECT id, deleted_at FROM package_versions WHERE package_id = ? AND normalized_version = ?',
+        `SELECT id, deleted_at FROM package_versions
+         WHERE package_id = ? AND normalized_version = ? AND arch_key = ?`,
         existingPkg.id,
         normalizedVersion,
+        normalizedArch,
       );
       if (existing && existing.deleted_at) throw new ApiError('PKG_VERSION_DELETED', { name, version });
       if (existing) throw new ApiError('PKG_VERSION_DUPLICATE', { name, version });
@@ -279,11 +312,13 @@ export class PackagesService {
   /** 同步插入核心：node:sqlite 单连接同步写，天然可纳入 db.tx()；调用方须已完成扫描或显式跳过 */
   private insertVersionSync(input: InsertVersionInput, normalizedVersion: string, gate: GateResult | null): VersionRow {
     const pkg = this.ensurePackage(input.ecosystem, input.name);
+    const archKey = normalizeArchKey(input.ecosystem, input.archKey);
     const row: VersionRow = {
       id: randomUUID(),
       package_id: pkg.id,
       version: input.version.trim(),
       normalized_version: normalizedVersion,
+      arch_key: archKey,
       filename: input.filename,
       sha256: input.sha256,
       size_bytes: input.sizeBytes,
@@ -301,12 +336,13 @@ export class PackagesService {
     try {
       this.db.run(
         `INSERT INTO package_versions
-         (id, package_id, version, normalized_version, filename, sha256, size_bytes, storage_key, metadata, compatibility, status, uploader_id, source, signature, created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         (id, package_id, version, normalized_version, arch_key, filename, sha256, size_bytes, storage_key, metadata, compatibility, status, uploader_id, source, signature, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         row.id,
         row.package_id,
         row.version,
         row.normalized_version,
+        row.arch_key,
         row.filename,
         row.sha256,
         row.size_bytes,
@@ -330,14 +366,30 @@ export class PackagesService {
     }
   }
 
-  findVersion(ecosystem: Ecosystem, name: string, version: string): VersionRow | undefined {
+  /**
+   * 查询版本。传 archKey 时只查该构件变体；不传时「该版本任意变体」命中即可，
+   * 供缺包上报等只关心版本是否存在的场景使用。
+   */
+  findVersion(
+    ecosystem: Ecosystem,
+    name: string,
+    version: string,
+    archKey?: string,
+  ): VersionRow | undefined {
     const pkg = this.findPackage(ecosystem, name);
     if (!pkg) return undefined;
+    const args: unknown[] = [pkg.id, normalizeVersion(ecosystem, version)];
+    let archClause = '';
+    if (archKey !== undefined) {
+      archClause = ' AND arch_key = ?';
+      args.push(normalizeArchKey(ecosystem, archKey));
+    }
     return this.db.get<VersionRow>(
       // 只有 active 版本对外可见，隔离/已删除版本不参与解析与下载
-      "SELECT * FROM package_versions WHERE package_id = ? AND normalized_version = ? AND status = 'active'",
-      pkg.id,
-      normalizeVersion(ecosystem, version),
+      `SELECT * FROM package_versions
+       WHERE package_id = ? AND normalized_version = ? AND status = 'active'${archClause}
+       ORDER BY CASE WHEN arch_key = 'any' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`,
+      ...args,
     );
   }
 
@@ -367,7 +419,7 @@ export class PackagesService {
 
   versionsOf(packageId: string): VersionRow[] {
     return this.db.all<VersionRow>(
-      "SELECT * FROM package_versions WHERE package_id = ? AND status = 'active' ORDER BY created_at ASC",
+      "SELECT * FROM package_versions WHERE package_id = ? AND status = 'active' ORDER BY created_at ASC, arch_key ASC",
       packageId,
     );
   }
@@ -376,7 +428,8 @@ export class PackagesService {
   availableVersions(ecosystem: Ecosystem, name: string): string[] {
     const pkg = this.findPackage(ecosystem, name);
     if (!pkg) return [];
-    return this.versionsOf(pkg.id).map((v) => v.version);
+    // 同版本多架构只算一个可用版本，避免 search / 缺包判定把 wheel 变体当多个版本
+    return [...new Set(this.versionsOf(pkg.id).map((v) => v.version))];
   }
 
   listPackages(params: {
@@ -518,9 +571,11 @@ export class PackagesService {
     if (!pkg) throw new ApiError('PKG_NOT_FOUND', { versionId });
     const normalized = normalizeVersion(pkg.ecosystem, version.version);
     const conflict = this.db.get<{ id: string }>(
-      'SELECT id FROM package_versions WHERE package_id = ? AND normalized_version = ? AND id <> ?',
+      `SELECT id FROM package_versions
+       WHERE package_id = ? AND normalized_version = ? AND arch_key = ? AND id <> ?`,
       version.package_id,
       normalized,
+      version.arch_key,
       versionId,
     );
     if (conflict) throw new ApiError('PKG_VERSION_DUPLICATE', { name: pkg.display_name, version: version.version });
@@ -600,6 +655,7 @@ export class PackagesService {
       return {
         id: v.id,
         version: v.version,
+        archKey: v.arch_key,
         filename: v.filename,
         sha256: v.sha256,
         sizeBytes: Number(v.size_bytes),
@@ -659,7 +715,17 @@ export class PackagesService {
     const time: Record<string, string> = { created: pkg.created_at, modified: pkg.created_at };
     let latest: string | null = null;
 
+    // npm 协议一个版本只能有一个 tarball；多架构构件只在 PyPI simple 索引里全部暴露。
+    // 这里每个版本取一条：优先 any（普通 npm 包），否则取最早入库的一条，避免后写覆盖前面的。
+    const selected = new Map<string, VersionRow>();
     for (const row of rows) {
+      const previous = selected.get(row.version);
+      if (!previous || (previous.arch_key !== ANY_ARCH_KEY && row.arch_key === ANY_ARCH_KEY)) {
+        selected.set(row.version, row);
+      }
+    }
+
+    for (const row of selected.values()) {
       const meta = row.metadata ? (safeJson(row.metadata) as Record<string, unknown>) : {};
       const dist = (meta.dist as Record<string, string>) || {};
       versions[row.version] = {

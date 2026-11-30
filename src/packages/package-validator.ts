@@ -6,6 +6,11 @@ import { isNpmManifestPath, pickNpmMetadata } from './npm-metadata';
 import type { Ecosystem } from './packages.service';
 import { isValidName, normalizeName } from './packages.service';
 import { isValidPep440Version, pep440VersionKey } from './pep440';
+import { parseWheelFilename, type WheelInfo } from './variant-key';
+
+// 保持原导出路径不变：调用方与测试仍从 package-validator 取 wheel 解析能力
+export { parseWheelFilename } from './variant-key';
+export type { WheelInfo } from './variant-key';
 
 export interface RuntimeTargets {
   node?: string;
@@ -284,27 +289,6 @@ export async function validateNpmPackage(input: NpmValidateInput): Promise<Valid
 }
 
 // ---------- PyPI ----------
-
-export interface WheelInfo {
-  name: string;
-  version: string;
-  pythonTags: string[];
-  abiTags: string[];
-  platformTags: string[];
-}
-
-export function parseWheelFilename(filename: string): WheelInfo | null {
-  if (!/\.whl$/i.test(filename)) return null;
-  const parts = filename.replace(/\.whl$/i, '').split('-');
-  if (parts.length < 5) return null;
-  const platformTags = parts[parts.length - 1].split('.');
-  const abiTags = parts[parts.length - 2].split('.');
-  const pythonTags = parts[parts.length - 3].split('.');
-  const rest = parts.slice(0, parts.length - 3);
-  const name = rest[0];
-  const version = rest[1];
-  return { name, version, pythonTags, abiTags, platformTags };
-}
 
 export function parseSdistFilename(filename: string): { name: string; version: string } | null {
   const match = filename.match(/^(.+)-([^-/]+)\.(tar\.gz|zip|tar\.bz2)$/i);

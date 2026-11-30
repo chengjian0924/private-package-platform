@@ -21,6 +21,7 @@ import { getConfig } from '../config/config';
 import { MissingService } from '../missing/missing.service';
 import { parseSdistFilename, parseWheelFilename, validatePypiPackage } from '../packages/package-validator';
 import { PackagesService } from '../packages/packages.service';
+import { variantKeyFromFilename } from '../packages/variant-key';
 import { StorageService } from '../storage/storage.service';
 
 /** twine 上传先落磁盘，避免 200MB 包整块驻留内存（B1） */
@@ -214,7 +215,9 @@ export class RegistryPypiController {
         throw new ApiError('UPLOAD_FILE_TOO_LARGE', { filename: file.originalname, maxBytes });
       }
 
-      const existing = this.packages.findVersion('pypi', body.name, body.version);
+      // 同一版本的不同平台/架构 wheel 是不同构件，判重必须带上变体键
+      const archKey = variantKeyFromFilename('pypi', file.originalname);
+      const existing = this.packages.findVersion('pypi', body.name, body.version, archKey);
       // 校验需要完整字节；校验完成后释放，入库按临时文件流式写入，避免二次整包驻留
       const outcome = validatePypiPackage({
         buffer: await fsp.readFile(file.path),
@@ -238,6 +241,7 @@ export class RegistryPypiController {
         ecosystem: 'pypi',
         name: body.name,
         version: body.version,
+        archKey,
         filename: file.originalname,
         sha256: stored.sha256,
         sizeBytes: stored.size,

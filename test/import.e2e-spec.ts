@@ -374,4 +374,42 @@ describe('A1 批量导入与全量校验（e2e）', () => {
       .expect(200);
     expect(batch.body.data.status).toBe('FAILED');
   });
+
+  it('同版本不同架构的 wheel 在同一批次导入时都入库', async () => {
+    const wheel = (): Buffer =>
+      makeZip({
+        'batch_arch-1.0.0.dist-info/METADATA': Buffer.from(
+          'Metadata-Version: 2.1\nName: batch-arch\nVersion: 1.0.0\n',
+        ),
+        'batch_arch-1.0.0.dist-info/RECORD': Buffer.from(''),
+      });
+    const x64 = 'batch_arch-1.0.0-py3-none-manylinux_2_17_x86_64.whl';
+    const arm64 = 'batch_arch-1.0.0-py3-none-manylinux_2_17_aarch64.whl';
+
+    const created = await request(ctx.baseUrl)
+      .post('/api/v1/import-batches/auto')
+      .auth(ADMIN.username, ADMIN.password)
+      .attach('files', wheel(), x64)
+      .attach('files', wheel(), arm64)
+      .expect(201);
+    const batchId = created.body.data.batchId as string;
+    expect(created.body.data.preview).toMatchObject({ total: 2, newCount: 2 });
+
+    const validated = await request(ctx.baseUrl)
+      .post(`/api/v1/import-batches/${batchId}/validate`)
+      .auth(ADMIN.username, ADMIN.password)
+      .expect(201);
+    expect(validated.body.data.stats).toMatchObject({ valid: 2, invalid: 0 });
+
+    const committed = await request(ctx.baseUrl)
+      .post(`/api/v1/import-batches/${batchId}/commit`)
+      .auth(ADMIN.username, ADMIN.password)
+      .send({ mode: 'strict' })
+      .expect(201);
+    expect(committed.body.data.stats).toMatchObject({ committed: 2, failed: 0 });
+
+    const project = await request(ctx.baseUrl).get('/pypi/simple/batch-arch/').expect(200);
+    expect(project.text).toContain(x64);
+    expect(project.text).toContain(arm64);
+  });
 });
