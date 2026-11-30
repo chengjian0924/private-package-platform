@@ -967,6 +967,11 @@ twine upload --repository-url http://&lt;host&gt;:3000/pypi/ dist/*</code></pre>
           <p id="confirm-message" class="muted small confirm-message"></p>
         </div>
       </div>
+      <!-- 破坏性操作二次确认：要求手工输入目标名称，输入不匹配时确认按钮禁用 -->
+      <div id="confirm-input-wrap" class="confirm-input-wrap hidden">
+        <label for="confirm-input-value" id="confirm-input-label">请输入名称以确认</label>
+        <input id="confirm-input-value" class="input" type="text" autocomplete="off" spellcheck="false" />
+      </div>
       <div class="confirm-actions">
         <button type="button" id="confirm-cancel" class="btn">取消</button>
         <button type="button" id="confirm-ok" class="btn primary">确认</button>

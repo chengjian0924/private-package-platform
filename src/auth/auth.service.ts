@@ -92,6 +92,8 @@ export const ROLE_PERMISSIONS: Record<Role, string[]> = {
   admin: [
     'package:read',
     'package:publish',
+    // 彻底删除：仅管理员可清除整个包及其所有版本，developer 的 package:publish 不含此权限
+    'package:purge',
     'import:run',
     'missing:supplement',
     'audit:read',

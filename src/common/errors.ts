@@ -60,6 +60,9 @@ export const ERROR_DEFS: Record<string, ErrorDef> = {
   PKG_VERSION_DELETED: { status: 409, message: '该版本已被删除，可在包管理中勾选「包含已删除」后恢复' },
   PKG_VERSION_NOT_DELETED: { status: 409, message: '该版本未被删除，无需恢复' },
   PKG_VERSION_STATE_INVALID: { status: 409, message: '该版本当前状态不允许该操作' },
+  // 包级彻底删除：默认值预览，apply 必须带与包名一致的确认；未处置隔离样本阻断
+  PKG_PURGE_CONFIRM_REQUIRED: { status: 400, message: '彻底删除需输入完整包名进行确认' },
+  PKG_PURGE_QUARANTINE_BLOCKED: { status: 409, message: '该包下存在未处置的隔离样本，请先完成安全复核' },
 
   // 批次
   BATCH_NOT_FOUND: { status: 404, message: '导入批次不存在' },

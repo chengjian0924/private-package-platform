@@ -118,8 +118,10 @@
     arm();
   }
 
-  // 统一确认弹窗：保留原生 confirm 的阻塞式语义（Promise），但提供危险操作配色与键盘支持
+  // 统一确认弹窗：保留原生 confirm 的阻塞式语义（Promise），但提供危险操作配色与键盘支持。
+  // requireText 用于不可恢复操作：必须手工输入目标名称，确认按钮才可用。
   var confirmResolve = null;
+  var confirmRequiredText = '';
   function confirmAction(opts) {
     var modal = $('confirm-modal');
     var o = opts || {};
@@ -134,9 +136,20 @@
     $('confirm-ok').textContent = o.confirmText || '确认';
     $('confirm-ok').className = 'btn ' + (o.tone === 'danger' ? 'danger' : 'primary');
     $('confirm-icon').className = 'confirm-icon' + (o.tone ? ' ' + o.tone : '');
+    var wrap = $('confirm-input-wrap');
+    var input = $('confirm-input-value');
+    var required = o.requireText || '';
+    confirmRequiredText = required;
+    if (wrap && input) {
+      wrap.classList.toggle('hidden', !required);
+      input.value = '';
+      $('confirm-input-label').textContent = o.inputLabel || ('请输入「' + required + '」以确认');
+      $('confirm-ok').disabled = !!required;
+    }
     modal.classList.remove('hidden');
     setTimeout(function () {
-      $('confirm-cancel').focus();
+      if (required && input) input.focus();
+      else $('confirm-cancel').focus();
     }, 30);
     return new Promise(function (resolve) {
       confirmResolve = resolve;
@@ -145,9 +158,14 @@
   function settleConfirm(ok) {
     var modal = $('confirm-modal');
     if (modal) modal.classList.add('hidden');
+    var okBtn = $('confirm-ok');
+    if (okBtn) okBtn.disabled = false;
+    var wrap = $('confirm-input-wrap');
+    if (wrap) wrap.classList.add('hidden');
     if (!confirmResolve) return;
     var resolve = confirmResolve;
     confirmResolve = null;
+    confirmRequiredText = '';
     resolve(!!ok);
   }
 
@@ -1039,6 +1057,12 @@
       '<span class="pkg-meta">' + meta + '</span>' +
       '<span class="pkg-toggle">展开</span>' +
       '</button>' +
+      (p.canPurge
+        ? '<button type="button" class="btn ghost small danger btn-pkg-purge" ' +
+          'data-package-id="' + esc(p.id) + '" data-package-name="' + esc(p.name) + '" ' +
+          'title="彻底删除整个包及其所有版本，不可恢复">' +
+          '<svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>彻底删除</button>'
+        : '') +
       '</div>' +
       '<div class="pkg-body" hidden></div>' +
       '</article>'
@@ -1105,6 +1129,61 @@
           showToast('恢复失败：' + ((err && err.message) || '请稍后重试'), 'err');
         });
     });
+  }
+
+  /**
+   * 包级彻底删除（仅管理员）：先拉 dry-run 预览，展示影响面；
+   * 确认后要求手工输入完整包名，服务端再次校验 confirmName + 隔离样本状态。
+   */
+  function purgePackage(btn) {
+    if (btn.disabled || btn.getAttribute('aria-busy') === 'true') return;
+    var packageId = btn.getAttribute('data-package-id');
+    var name = btn.getAttribute('data-package-name') || '';
+    if (!packageId) return;
+
+    setButtonLoading(btn, true);
+    api('/api/v1/packages/' + encodeURIComponent(packageId) + '/purge', { method: 'POST' })
+      .then(function (res) {
+        setButtonLoading(btn, false);
+        var plan = res || {};
+        if (plan.canPurge === false) {
+          showToast('存在 ' + plan.pendingQuarantine + ' 个未处置隔离样本，请先完成安全复核', 'err');
+          return;
+        }
+        var lines = [
+          '将永久删除包「' + name + '」及其 ' + plan.versionCount + ' 个版本（含已删除与隔离）。',
+          '删除文件 ' + fmtSize(plan.bytes || 0) + '，安全记录 ' + (plan.scans || 0) + ' 条。',
+          plan.sharedObjects ? '其中 ' + plan.sharedObjects + ' 个文件被其它包共用，只会删除本包记录。' : '',
+          '此操作不可恢复，版本可被同名重新上传占用；审计日志与备份仍会保留。',
+        ].filter(Boolean);
+        confirmAction({
+          title: '彻底删除包',
+          message: lines.join('\n'),
+          confirmText: '彻底删除',
+          tone: 'danger',
+          requireText: name,
+        }).then(function (ok) {
+          if (!ok) return;
+          setButtonLoading(btn, true);
+          api('/api/v1/packages/' + encodeURIComponent(packageId) + '/purge', {
+            method: 'POST',
+            body: { apply: true, confirmName: name },
+          })
+            .then(function (result) {
+              var r = result || {};
+              showToast('已彻底删除 ' + name + '：' + r.purgedVersions + ' 个版本，释放 ' + fmtSize(r.freedBytes || 0), 'ok');
+              loadPackages();
+            })
+            .catch(function (err) {
+              setButtonLoading(btn, false);
+              showToast('彻底删除失败：' + ((err && err.message) || '请稍后重试'), 'err');
+            });
+        });
+      })
+      .catch(function (err) {
+        setButtonLoading(btn, false);
+        showToast('预览失败：' + ((err && err.message) || '请稍后重试'), 'err');
+      });
   }
 
   /**
@@ -3321,6 +3400,11 @@
         restoreVersion(restore);
         return;
       }
+      var purge = e.target.closest('.btn-pkg-purge');
+      if (purge) {
+        purgePackage(purge);
+        return;
+      }
       var head = e.target.closest('.pkg-head');
       if (head) togglePkgGroup(head.closest('.pkg-group'));
     });
@@ -3519,8 +3603,26 @@
       settleConfirm(false);
     });
     $('confirm-ok').addEventListener('click', function () {
+      var input = $('confirm-input-value');
+      var wrap = $('confirm-input-wrap');
+      if (wrap && !wrap.classList.contains('hidden') && input) {
+        if (input.value.trim() !== confirmRequiredText) return;
+      }
       settleConfirm(true);
     });
+    var confirmInput = $('confirm-input-value');
+    if (confirmInput) {
+      confirmInput.addEventListener('input', function () {
+        var okBtn = $('confirm-ok');
+        if (okBtn) okBtn.disabled = confirmInput.value.trim() !== confirmRequiredText;
+      });
+      confirmInput.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        var okBtn = $('confirm-ok');
+        if (okBtn && !okBtn.disabled) settleConfirm(true);
+      });
+    }
     $('confirm-modal').addEventListener('click', function (e) {
       if (e.target === $('confirm-modal')) settleConfirm(false);
     });

@@ -508,6 +508,8 @@ export class PackagesService {
         status: row.status,
         versionCount: Number(row.version_count),
         deletedVersionCount: Number(row.deleted_count),
+        // 前端只据此渲染「彻底删除」入口；真实权限校验在守卫与服务层
+        canPurge: isAdmin,
         createdAt: row.created_at,
       })),
       total: Number(total),

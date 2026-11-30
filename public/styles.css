@@ -1944,6 +1944,15 @@ textarea.input {
 .confirm-icon.primary { background: var(--accent-soft); color: var(--accent); }
 .confirm-head h3 { font-size: var(--fs-lg); line-height: 1.4; }
 .confirm-message { margin-top: 5px; line-height: 1.7; white-space: pre-line; }
+/* 彻底删除等不可恢复操作：要求手工输入目标名后才允许确认 */
+.confirm-input-wrap { margin-top: 16px; }
+.confirm-input-wrap label {
+  display: block;
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.confirm-input-wrap .input { width: 100%; }
 .confirm-actions {
   display: flex;
   justify-content: flex-end;
