@@ -1042,7 +1042,7 @@
 
   /** 包名分组头：默认收起，只在展开时按需拉版本明细，避免整页请求 */
   function renderPkgGroup(p) {
-    // 删除/恢复都是版本级操作，入口在展开后的版本明细里；分组头只显示计数与折叠
+    // 删除/恢复/彻底删除都是版本级操作，入口在展开后的版本明细里；分组头只显示计数与折叠
     var meta = p.versionCount + ' 个版本';
     if (p.deletedVersionCount) meta += ' · ' + p.deletedVersionCount + ' 个已删除';
     meta += ' · ' + fmtTime(p.createdAt);
@@ -1057,12 +1057,6 @@
       '<span class="pkg-meta">' + meta + '</span>' +
       '<span class="pkg-toggle">展开</span>' +
       '</button>' +
-      (p.canPurge
-        ? '<button type="button" class="btn ghost small danger btn-pkg-purge" ' +
-          'data-package-id="' + esc(p.id) + '" data-package-name="' + esc(p.name) + '" ' +
-          'title="彻底删除整个包及其所有版本，不可恢复">' +
-          '<svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>彻底删除</button>'
-        : '') +
       '</div>' +
       '<div class="pkg-body" hidden></div>' +
       '</article>'
@@ -1132,17 +1126,21 @@
   }
 
   /**
-   * 包级彻底删除（仅管理员）：先拉 dry-run 预览，展示影响面；
+   * 版本级彻底删除（仅管理员）：先拉 dry-run 预览，展示这个版本的影响面；
    * 确认后要求手工输入完整包名，服务端再次校验 confirmName + 隔离样本状态。
+   * 只删这一条版本记录，包与其它版本不受影响。
    */
-  function purgePackage(btn) {
+  function purgeVersion(btn) {
     if (btn.disabled || btn.getAttribute('aria-busy') === 'true') return;
-    var packageId = btn.getAttribute('data-package-id');
-    var name = btn.getAttribute('data-package-name') || '';
-    if (!packageId) return;
+    var versionId = btn.getAttribute('data-version-id');
+    if (!versionId) return;
+    var group = btn.closest('.pkg-group');
+    var name = group ? group.getAttribute('data-name') || '' : '';
+    var label = btn.getAttribute('data-version-label') || '该版本';
+    var url = '/api/v1/packages/versions/' + encodeURIComponent(versionId) + '/purge';
 
     setButtonLoading(btn, true);
-    api('/api/v1/packages/' + encodeURIComponent(packageId) + '/purge', { method: 'POST' })
+    api(url, { method: 'POST' })
       .then(function (res) {
         setButtonLoading(btn, false);
         var plan = res || {};
@@ -1151,13 +1149,16 @@
           return;
         }
         var lines = [
-          '将永久删除包「' + name + '」及其 ' + plan.versionCount + ' 个版本（含已删除与隔离）。',
-          '删除文件 ' + fmtSize(plan.bytes || 0) + '，安全记录 ' + (plan.scans || 0) + ' 条。',
-          plan.sharedObjects ? '其中 ' + plan.sharedObjects + ' 个文件被其它包共用，只会删除本包记录。' : '',
-          '此操作不可恢复，版本可被同名重新上传占用；审计日志与备份仍会保留。',
+          '将永久删除版本 ' + (plan.version || '') + '：' + label + '。',
+          '文件大小 ' + fmtSize(plan.sizeBytes || 0) + '，安全记录 ' + (plan.scans || 0) + ' 条。',
+          plan.sharedObject ? '该对象文件仍被其它版本共用，只会删除这条版本记录。' : '',
+          plan.isLastVersion
+            ? '这是该包最后一个版本，包本身也会被一并删除。'
+            : '包本身与其它版本不受影响。',
+          '此操作不可恢复，同名同版本可重新上传；审计日志与备份仍会保留。',
         ].filter(Boolean);
         confirmAction({
-          title: '彻底删除包',
+          title: '彻底删除版本',
           message: lines.join('\n'),
           confirmText: '彻底删除',
           tone: 'danger',
@@ -1165,14 +1166,16 @@
         }).then(function (ok) {
           if (!ok) return;
           setButtonLoading(btn, true);
-          api('/api/v1/packages/' + encodeURIComponent(packageId) + '/purge', {
+          api(url, {
             method: 'POST',
             body: { apply: true, confirmName: name },
           })
             .then(function (result) {
               var r = result || {};
-              showToast('已彻底删除 ' + name + '：' + r.purgedVersions + ' 个版本，释放 ' + fmtSize(r.freedBytes || 0), 'ok');
-              loadPackages();
+              showToast('已彻底删除版本：' + label +
+                (r.freedBytes ? '，释放 ' + fmtSize(r.freedBytes) : '') +
+                (r.purgedPackage ? '；空包壳已一并删除' : ''), 'ok');
+              reloadKeepingGroup(group);
             })
             .catch(function (err) {
               setButtonLoading(btn, false);
@@ -1337,23 +1340,26 @@
   }
 
   /**
-   * 版本行操作按钮：正常版本给「删除」，已删除版本给「恢复」。
-   * 只有上传者本人能拿到入口；其他人的版本一个操作按钮都不渲染，只留下载。
-   * 兜底仍在服务端：uploader_id 不匹配直接 403。
+   * 版本行操作按钮：正常版本给「删除」，已删除版本给「恢复」，管理员额外给「彻底删除」。
+   * 三种操作都是版本级，入口只在展开后的版本明细里，包壳不动。
+   * 兜底仍在服务端：权限与 uploader_id 都由服务端二次校验。
    */
   function versionActionButton(kind, v, label) {
-    var isDelete = kind === 'delete';
-    if (!(isDelete ? v.canDelete : v.canRestore)) return '';
-    var text = isDelete ? '删除' : '恢复';
+    var cfg = {
+      delete: { allow: v.canDelete, cls: 'btn-version-delete', icon: 'i-trash', text: '删除' },
+      restore: { allow: v.canRestore, cls: 'btn-version-restore', icon: 'i-refresh', text: '恢复' },
+      purge: { allow: v.canPurge, cls: 'btn-version-purge', icon: 'i-trash', text: '彻底删除' },
+    }[kind];
+    if (!cfg || !cfg.allow) return '';
     // 不是自己的版本，只有管理员会看到按钮：这是代操作，文案要说清楚，别让人以为是自己的
     var proxy = v.uploadedByViewer === false;
-    var title = (proxy ? '代为' + text + ' ' + label + '（他人上传）' : text + ' ' + label);
+    var title = (proxy ? '代为' + cfg.text + ' ' + label + '（他人上传）' : cfg.text + ' ' + label);
     return (
-      '<button type="button" class="btn ghost small ' + (isDelete ? 'btn-version-delete' : 'btn-version-restore') + '" ' +
+      '<button type="button" class="btn ghost small ' + cfg.cls + '" ' +
       'data-version-id="' + esc(v.id) + '" data-version-label="' + label + '"' +
       (proxy ? ' data-proxy="1"' : '') + ' title="' + title + '">' +
-      '<svg class="icon" aria-hidden="true"><use href="#' + (isDelete ? 'i-trash' : 'i-refresh') + '"></use></svg>' +
-      text + '</button>'
+      '<svg class="icon" aria-hidden="true"><use href="#' + cfg.icon + '"></use></svg>' +
+      cfg.text + '</button>'
     );
   }
 
@@ -1372,12 +1378,14 @@
         var label = esc(v.filename || v.version || '该版本');
         var actions;
         if (deleted) {
-          actions = '<span class="pill err">已删除</span>' + versionActionButton('restore', v, label);
+          actions = '<span class="pill err">已删除</span>' +
+            versionActionButton('restore', v, label) + versionActionButton('purge', v, label);
         } else if (blocked) {
           // 隔离/其它非 active 状态：交给安全校验流程处置，这里不提供下载与删除
           actions = '<span class="pill warn">已隔离</span>';
         } else {
-          actions = pkgDownloadCell(v) + versionActionButton('delete', v, label);
+          actions = pkgDownloadCell(v) +
+            versionActionButton('delete', v, label) + versionActionButton('purge', v, label);
         }
         return (
           '<tr' + (deleted ? ' class="row-deleted"' : '') +
@@ -1524,16 +1532,22 @@
   }
 
   /** 免清单模式：后端从包文件自身识别包名/版本并直接建批次，之后沿用校验/入库 */
-  function uploadAutoPackages() {
+  function uploadAutoPackages(btn) {
+    if (btn && (btn.disabled || btn.getAttribute('aria-busy') === 'true')) return;
     if (!state.autoFiles.length) {
       showToast('请先选择包文件', 'err');
       return;
     }
+    // 立刻取走文件列表：既防重复提交，也避免失败后继续持有可能已失效的 File 引用
+    var files = state.autoFiles.slice();
+    state.autoFiles = [];
     var form = new FormData();
-    state.autoFiles.forEach(function (file) {
+    files.forEach(function (file) {
       form.append('files', file, file.name);
     });
     var box = $('auto-result');
+    var zone = $('auto-drop');
+    if (btn) setButtonLoading(btn, true);
     setLoading(box, true);
     api('/api/v1/import-batches/auto', { method: 'POST', formData: form })
       .then(function (data) {
@@ -1591,9 +1605,19 @@
         setStep(2);
         showToast('识别完成，可开始全量校验', 'ok');
       })
-      .catch(reportError)
+      .catch(function (err) {
+        if (zone) zone.classList.remove('has-file');
+        // fetch 在序列化 multipart body 时遇到失效 File 会抛 TypeError，浏览器原文只有 Failed to fetch
+        if (err instanceof TypeError || (err && err.name === 'TypeError')) {
+          showToast('文件读取失败或网络中断，请重新选择文件后上传', 'err');
+          console.error(err);
+          return;
+        }
+        reportError(err);
+      })
       .finally(function () {
         setLoading(box, false);
+        if (btn) setButtonLoading(btn, false);
       });
   }
 
@@ -3257,6 +3281,10 @@
     });
     input.addEventListener('change', function () {
       var files = Array.prototype.slice.call(input.files || []);
+      // 必须清空 value：否则再次选择同一个文件时 change 不触发，
+      // 上层会一直持有第一次的 File 引用；文件被替换/移动后 fetch 序列化 body 直接抛 Failed to fetch。
+      // 已 slice 出来的 File 对象不受影响，可以安全往下传。
+      input.value = '';
       syncState(files);
       onFiles(files);
     });
@@ -3400,9 +3428,9 @@
         restoreVersion(restore);
         return;
       }
-      var purge = e.target.closest('.btn-pkg-purge');
+      var purge = e.target.closest('.btn-version-purge');
       if (purge) {
-        purgePackage(purge);
+        purgeVersion(purge);
         return;
       }
       var head = e.target.closest('.pkg-head');
@@ -3432,7 +3460,9 @@
         : '';
       $('auto-result').classList.remove('hidden');
     });
-    $('auto-upload').addEventListener('click', uploadAutoPackages);
+    $('auto-upload').addEventListener('click', function () {
+      uploadAutoPackages(this);
+    });
     $('validate-btn').addEventListener('click', runValidate);
     $('commit-btn').addEventListener('click', runCommit);
 

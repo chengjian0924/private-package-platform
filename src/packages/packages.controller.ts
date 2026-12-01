@@ -126,23 +126,23 @@ export class PackagesController {
   }
 
   /**
-   * 包级彻底删除（不可恢复，仅管理员）。
+   * 版本级彻底删除（不可恢复，仅管理员）。与普通删除同一粒度：一次一条版本，包壳保留。
    *
-   * 默认 dry-run：读操作，返回即将删除的版本、文件、关联记录与阻断项。
+   * 默认 dry-run：读操作，返回该版本的文件、关联记录与阻断项。
    * apply=true 时才真正删除，且必须带 confirmName（与包显示名完全一致）。
    * 方法级权限 package:purge 只授予 admin；服务层再用 confirmName 与隔离样本状态做二次校验。
    * 审计与版本删除一致：预览不记，apply 无论成功失败都记。
    */
-  @Post(':id/purge')
+  @Post('versions/:id/purge')
   @HttpCode(200)
   @RequirePermission('package:purge')
-  async purgePackage(
+  async purgeVersion(
     @Req() req: AuthedRequest,
     @Param('id') id: string,
     @Body() body: { apply?: boolean; confirmName?: string },
   ) {
     const user = req.user!;
-    if (user.role !== 'admin') throw new ApiError('AUTH_FORBIDDEN', { reason: '仅系统管理员可彻底删除包' });
+    if (user.role !== 'admin') throw new ApiError('AUTH_FORBIDDEN', { reason: '仅系统管理员可彻底删除版本' });
     const apply = body?.apply === true;
     if (!apply) return this.purge.plan(id);
 
@@ -152,8 +152,8 @@ export class PackagesController {
         traceId: req.traceId,
         actorId: user.id,
         actorTokenHash: user.tokenId,
-        action: 'package.purge',
-        resourceType: 'package',
+        action: 'package.version.purge',
+        resourceType: 'package_version',
         resourceId: id,
         result: 'success',
         ip: clientIp(req),
@@ -165,12 +165,12 @@ export class PackagesController {
         traceId: req.traceId,
         actorId: user.id,
         actorTokenHash: user.tokenId,
-        action: 'package.purge',
-        resourceType: 'package',
+        action: 'package.version.purge',
+        resourceType: 'package_version',
         resourceId: id,
         result: 'failure',
         ip: clientIp(req),
-        detail: { packageId: id, actorRole: user.role, reason: (err as Error).message },
+        detail: { versionId: id, actorRole: user.role, reason: (err as Error).message },
       });
       throw err;
     }

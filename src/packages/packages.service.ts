@@ -508,8 +508,6 @@ export class PackagesService {
         status: row.status,
         versionCount: Number(row.version_count),
         deletedVersionCount: Number(row.deleted_count),
-        // 前端只据此渲染「彻底删除」入口；真实权限校验在守卫与服务层
-        canPurge: isAdmin,
         createdAt: row.created_at,
       })),
       total: Number(total),
@@ -672,6 +670,8 @@ export class PackagesService {
         // 管理员可代删代恢复（治理动作，审计留痕）；普通用户仅限本人版本
         canDelete: (isOwner || isAdmin) && isActive,
         canRestore: (isOwner || isAdmin) && deleted,
+        // 彻底删除仅管理员可见，粒度与软删除一致：active 和已删除行都能硬删，隔离行不行
+        canPurge: isAdmin && (isActive || deleted),
         metadata: v.metadata ? safeJson(v.metadata) : null,
         compatibility: v.compatibility ? safeJson(v.compatibility) : null,
         // 已删除/隔离版本不暴露下载地址：registry 侧本来也会 404，前端更不该给按钮
