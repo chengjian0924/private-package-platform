@@ -9,12 +9,13 @@ import {
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
-import { diskStorage } from 'multer';
-import { mkdirSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { ApiError } from '../common/errors';
-import { clientIp, parseBasicAuth, bearerToken, randomToken } from '../common/http.util';
+import { clientIp } from '../common/http.util';
+import { diskTmpStorage } from '../common/multer-storage';
+import { readRegistryCredential } from '../registry-shared/credential.util';
+import { noteRegistryMiss } from '../registry-shared/miss-report.util';
 import { AuditService } from '../audit/audit.service';
 import { AuthService } from '../auth/auth.service';
 import { getConfig } from '../config/config';
@@ -23,18 +24,6 @@ import { parseSdistFilename, parseWheelFilename, validatePypiPackage } from '../
 import { PackagesService } from '../packages/packages.service';
 import { variantKeyFromFilename } from '../packages/variant-key';
 import { StorageService } from '../storage/storage.service';
-
-/** twine 上传先落磁盘，避免 200MB 包整块驻留内存（B1） */
-function diskTmpStorage() {
-  return diskStorage({
-    destination: (_req, _file, cb) => {
-      const dir = getConfig().tmpDir;
-      mkdirSync(dir, { recursive: true });
-      cb(null, dir);
-    },
-    filename: (_req, _file, cb) => cb(null, `upload-${Date.now()}-${randomToken(6)}`),
-  });
-}
 
 /**
  * 从入库 metadata 里取 requires_python。
@@ -66,14 +55,7 @@ export class RegistryPypiController {
 
   /** 拉取失败（404）时静默登记缺失依赖；异常由 MissingService 吞掉，不影响 pip 收到的响应 */
   private noteMiss(req: Request, name: string, versionSpec: string): void {
-    this.missing.reportRegistryMiss({
-      ecosystem: 'pypi',
-      name,
-      versionSpec,
-      ip: clientIp(req),
-      userAgent: req.header('user-agent') || '',
-      authPresent: Boolean(req.header('authorization') || req.header('cookie')),
-    });
+    noteRegistryMiss(this.missing, 'pypi', req, name, versionSpec);
   }
 
   @All('pypi/*')
@@ -177,14 +159,14 @@ export class RegistryPypiController {
   }
 
   private async resolveUser(req: Request) {
-    const bearer = bearerToken(req.header('authorization'));
-    if (bearer) {
-      const user = this.auth.resolveApiToken(bearer);
+    const cred = readRegistryCredential(req);
+    if (cred.bearer) {
+      const user = this.auth.resolveApiToken(cred.bearer);
       if (user) return user;
     }
-    const basic = parseBasicAuth(req.header('authorization'));
-    if (basic) {
-      return this.auth.resolveApiToken(basic.password) ?? (await this.auth.verifyBasicCredentials(basic.username, basic.password));
+    // twine legacy 允许账号口令：Basic 先按令牌试，再回退口令校验（与 npm 侧口径有意不同）
+    if (cred.basic) {
+      return this.auth.resolveApiToken(cred.basic.password) ?? (await this.auth.verifyBasicCredentials(cred.basic.username, cred.basic.password));
     }
     return null;
   }
@@ -260,15 +242,13 @@ export class RegistryPypiController {
         signature: body.signature || undefined,
       });
 
-      this.audit.log({
-        traceId: (req as Request & { traceId?: string }).traceId,
+      this.audit.logFromRequest(req, {
         actorId: user.id,
         actorTokenHash: user.tokenId ?? null,
         action: 'package.publish',
         resourceType: 'package',
         resourceId: `${body.name}@${body.version}`,
         result: 'success',
-        ip: clientIp(req),
         detail: { ecosystem: 'pypi', filename: file.originalname, versionId: version.id },
       });
 

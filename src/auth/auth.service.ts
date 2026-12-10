@@ -611,7 +611,22 @@ export class AuthService {
       this.logger.warn('用户表为空且 INITIAL_PASSWORD_ADMIN 为空：当前无任何账号可登录，请配置后重启');
       return;
     }
-    // 固定弱口令靠 must_change_password 强制首登改密兜底，这里不做强度校验
+    // 非生产：固定弱口令靠 must_change_password 强制首登改密兜底，不做强度校验。
+    // 生产首启（用户表为空）：必须显式设置 INITIAL_PASSWORD_ADMIN 并通过强度校验，
+    // 默认弱口令 admin123 会因「不含用户名/弱口令片段」规则被拒——文档承诺的护栏由此真实成立。
+    // 建号后用户表非空即跳过，因此按 DEPLOYMENT 指引移除该变量后重启不受影响。
+    if (cfg.envName === 'production') {
+      const raw = (process.env.INITIAL_PASSWORD_ADMIN || '').trim();
+      if (!raw) {
+        throw new Error(
+          '生产首启且用户表为空：必须显式设置 INITIAL_PASSWORD_ADMIN（一次性强口令），拒绝以默认弱口令 admin123 创建管理员；建号后可移除该环境变量',
+        );
+      }
+      const problem = validatePasswordStrength(raw, cfg.auth.bootstrapUsername, cfg.auth.passwordMinLength);
+      if (problem) {
+        throw new Error(`生产 INITIAL_PASSWORD_ADMIN 未通过强度校验：${problem}`);
+      }
+    }
     const now = nowIso();
     this.db.run(
       `INSERT INTO users (id, subject, username, email, display_name, role, status,

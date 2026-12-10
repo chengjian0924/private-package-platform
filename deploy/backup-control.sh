@@ -25,6 +25,7 @@ YJ_CONTROL_DIR="${YJ_CONTROL_DIR:-${YJ_BACKUP_ROOT}/.control}"
 YJ_LOG="${YJ_LOG:-/var/log/yuanjian-backup.log}"
 YJ_CRON_EXPR="${YJ_CRON_EXPR:-10 2 * * *}"                # 默认每天 02:10
 YJ_RETAIN_DAYS="${YJ_RETAIN_DAYS:-14}"
+YJ_RETAIN_MAX="${YJ_RETAIN_MAX:-30}"                  # 归档份数封顶，防提频/手工批量写爆备份盘（0=不限）
 YJ_LOCK_TTL="${YJ_LOCK_TTL:-7200}"                        # 陈旧锁判定（秒），防异常残留锁永久阻塞
 YJ_DICT_KEY="${YJ_DICT_KEY:-backup.enabled}"             # 字典总闸键
 # 仅测试用：设置后 cron 内容写入该文件而不是 crontab -
@@ -139,6 +140,7 @@ cmd_run() {
       -e DATA_DIR="${YJ_DATA_DIR}" \
       -e BACKUP_ROOT=/backups \
       -e RETAIN_DAYS="${YJ_RETAIN_DAYS}" \
+      -e RETAIN_MAX="${YJ_RETAIN_MAX}" \
       -u 10001:10001 \
       "$YJ_IMAGE" /app/scripts/backup.sh --prune 2>&1)"
   rc=$?

@@ -157,7 +157,6 @@ export interface AppConfig {
     initialPasswordUser: string;
   };
   limits: {
-    maxItems: number;
     /** 批量导入单文件上限（env 基线，不进字典） */
     maxUploadBytes: number;
     /**
@@ -207,6 +206,11 @@ export interface AppConfig {
     intervalMinutes: number;
     /** 备份目录，默认 <dataDir>/backups */
     dir: string;
+    /**
+     * 机制A宽限期回收（天）：只删除「源已被平台硬删除/不再被引用」且已在备份目录
+     * 停留超过该天数的副本；0=不回收（默认，维持"只增不删"承诺）。仍被引用的对象永不删。
+     */
+    gcDays: number;
   };
   /**
    * 缺包自动上报：配置本平台为 npm/pypi 源的下游项目拉取失败（404）时，
@@ -474,6 +478,10 @@ function buildConfig(): void {
       `备份间隔不合法：BACKUP_INTERVAL_MINUTES=${backupIntervalMinutes}，需在 1-10080 之间（要停用备份请设 BACKUP_ENABLED=false）`,
     );
   }
+  const backupGcDays = intEnv('BACKUP_GC_DAYS', 0);
+  if (backupGcDays < 0 || backupGcDays > 3650) {
+    throw new Error(`备份回收宽限期不合法：BACKUP_GC_DAYS=${backupGcDays}，需在 0-3650 之间（0 表示不回收）`);
+  }
   const backupDir = path.resolve(
     process.cwd(),
     (process.env.BACKUP_DIR || '').trim() || path.join(dataDir, 'backups'),
@@ -545,7 +553,6 @@ function buildConfig(): void {
       initialPasswordUser: process.env.INITIAL_PASSWORD_USER || '123123123',
     },
     limits: {
-      maxItems: intEnv('MAX_ITEMS', 5000),
       maxUploadBytes: intEnv('MAX_UPLOAD_BYTES', 200 * 1024 * 1024),
       // HTTP body 硬天花板：200MB 包体经 base64 膨胀约 1.33 倍，留到 288MB 容纳元数据。
       // 该值在 express.json 初始化时固定，字典只控制下面的业务上限，不能突破此天花板。
@@ -583,6 +590,7 @@ function buildConfig(): void {
       enabled: boolEnv('BACKUP_ENABLED', true),
       intervalMinutes: backupIntervalMinutes,
       dir: backupDir,
+      gcDays: backupGcDays,
     },
     // 缺包自动上报：默认开启；关闭后 404 不再静默登记，显式上报接口仍可用
     missing: {

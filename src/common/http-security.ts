@@ -58,7 +58,7 @@ export function resetRateLimitState(): void {
  * 都挤在这个极小配额里：管理员集中清理令牌时很快就 429。
  * 这些接口本身要求已登录会话，防爆破意义不大，改按读/写配额计数。
  */
-const AUTH_SCOPED_PATHS = new Set(['/api/v1/auth/login', '/api/v1/auth/change-password', '/auth/login']);
+const AUTH_SCOPED_PATHS = new Set(['/api/v1/auth/login', '/api/v1/auth/change-password']);
 
 /**
  * 路径归一化，与 Express 的路由匹配口径对齐：

@@ -251,7 +251,6 @@
             <option value="">全部来源</option>
             <option value="registry">拉取失败自动上报</option>
             <option value="ci">项目上报</option>
-            <option value="import">批量导入</option>
           </select>
           <button type="button" id="missing-refresh" class="btn">
             <svg class="icon"><use href="#i-refresh"></use></svg>刷新
@@ -543,6 +542,9 @@
           <button type="button" id="dict-reload" class="btn">
             <svg class="icon"><use href="#i-refresh"></use></svg>重新加载
           </button>
+          <button type="button" id="dict-reset-all" class="btn" title="删除全部覆盖行，各项回到环境变量基线值">
+            <svg class="icon"><use href="#i-trash"></use></svg>恢复全部默认
+          </button>
           <button type="button" id="dict-save" class="btn primary" disabled>
             <svg class="icon"><use href="#i-check"></use></svg>保存配置
           </button>
@@ -711,7 +713,7 @@ twine upload --repository-url http://&lt;host&gt;:3000/pypi/ dist/*</code></pre>
           <p class="manual-note"><b>用途</b>：创建人员账号与 CI 机器账号，分配角色、启停与重置凭据。</p>
           <p class="manual-note"><b>入口</b>：侧栏「用户管理」。</p>
           <ol class="manual-steps">
-            <li>「新建账号」填写用户名（3–32 位，字母数字与 <code>._-</code>）、显示名、邮箱，选择账号类型与角色后创建。人员账号初始口令统一为 <code>123123123</code>，只展示一次，对方首次登录须改密。</li>
+            <li>「新建账号」填写用户名（3–32 位，字母数字与 <code>._-</code>）、显示名、邮箱，选择账号类型与角色后创建。人员账号初始口令默认 <code>123123123</code>（服务端可用 <code>INITIAL_PASSWORD_USER</code> 覆盖，以创建结果提示为准），只展示一次，对方首次登录须改密。</li>
             <li>批量建号：点「下载模板」，仅上传 <code>.xlsx</code>；模板前 5 行是填写须知，从第 6 行表头下方开始填写，单次最多 200 行。角色只接受 <code>reader</code> / <code>developer</code>，批量只创建人员账号。</li>
             <li>角色下拉与「禁用 / 启用」按钮都会先弹二次确认：改角色写明会获得或失去哪些权限，禁用写明会话立即失效、令牌暂时不可用但不会作废。取消后控件自动恢复成服务端真实值。</li>
             <li>CI 场景选「机器账号」：不设口令、不能登录控制台，创建后自动弹出「签发访问令牌」。之后也可在列表该行点「签发令牌」补发。</li>
@@ -739,7 +741,7 @@ twine upload --repository-url http://&lt;host&gt;:3000/pypi/ dist/*</code></pre>
 
         <div class="card manual-sec" id="manual-config" data-manual-title="关键配置项" data-manual-perm="config:manage">
           <div class="card-head"><h3>关键配置项</h3></div>
-          <p class="manual-note">环境变量是启动基线；「字典管理」（仅管理员）每组只列配置项、当前值与基线，各项含义见下表。保存后即时生效，并自动同步到 console / npm / pypi 全部服务进程，无需重启，同时写入审计。</p>
+          <p class="manual-note">环境变量是启动基线；「字典管理」（仅管理员）每组只列配置项、当前值与基线，各项含义见下表。保存后即时生效，并自动同步到 console / npm / pypi 全部服务进程，无需重启，同时写入审计（`config.dictionary.update`）。保存是全量提交：一旦保存过，该项就以字典值为准、不再跟随环境变量；已覆盖的项可用行内「恢复默认」删除覆盖回到环境基线，顶部「恢复全部默认」一次清空（审计 `config.dictionary.reset`）。</p>
           <div class="table-wrap"><table class="table"><thead><tr><th>配置项</th><th>默认</th><th>作用 / 建议值</th></tr></thead><tbody>
             <tr><td class="mono">PORT / DATA_DIR</td><td>3000 / ./data/dev</td><td>监听端口与数据根目录；生产按部署规划设置</td></tr>
             <tr><td class="mono">PUBLIC_BASE_URL</td><td>http://localhost:3000</td><td>生成下载/索引地址的基址；生产需与实际访问地址一致</td></tr>
@@ -757,6 +759,7 @@ twine upload --repository-url http://&lt;host&gt;:3000/pypi/ dist/*</code></pre>
             <tr><td class="mono">security.requireSignature / requireAdvisoryDb</td><td>false / false</td><td>未签名或验签失败按高危；漏洞库为空按高危，避免虚假 ALLOW</td></tr>
             <tr><td class="mono">retention.deletedPackageDays / logDays</td><td>30 / 180</td><td>软删除版本与日志的保留天数；0 表示永不自动清理</td></tr>
             <tr><td class="mono">backup.intervalMinutes</td><td>60</td><td>增量补齐备份的间隔（1–10080 分钟）；关闭只停后续备份，已有备份保留</td></tr>
+            <tr><td class="mono">BACKUP_GC_DAYS</td><td>0</td><td>机制A备份副本宽限回收（天）；0=只增不删，&gt;0 时回收源已硬删且超期的副本；字典管理「包文件备份」可运行时调整</td></tr>
             <tr><td class="mono">missing.autoReport</td><td>true</td><td>下游拉取包失败时自动登记缺失依赖（含来源 IP）；关闭只停新增，显式上报接口不受影响</td></tr>
             <tr><td class="mono">limits.maxNpmUploadBytes / maxPypiUploadBytes</td><td>200 MB</td><td>npm 解包后 / PyPI 单文件大小上限；硬天花板 MAX_*_PUBLISH_BYTES 默认 288 MB，需重启</td></tr>
           </tbody></table></div>
@@ -980,6 +983,7 @@ twine upload --repository-url http://&lt;host&gt;:3000/pypi/ dist/*</code></pre>
   </div>
 
   <div id="toast" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
+  <script src="/ui-util.js"></script>
   <script src="/pagination.js"></script>
   <script src="/manual-editor.js"></script>
   <script src="/app.js"></script>

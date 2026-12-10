@@ -1,6 +1,7 @@
 import { Controller, Get, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { AuditService } from './audit.service';
+import { csvCell } from '../common/csv.util';
 import { AuthGuard, RequirePermission, type AuthedRequest } from '../auth/auth.guard';
 
 @Controller('api/v1/audit-logs')
@@ -36,12 +37,10 @@ export class AuditController {
           item.resource_type ?? '',
           item.resource_id ?? '',
           item.result,
-          JSON.stringify(item.detail ?? {}).replace(/"/g, '""'),
+          JSON.stringify(item.detail ?? {}),
         ]
-          .map((cell) => {
-            const text = String(cell);
-            return /[",\n]/.test(text) ? `"${text}"` : text;
-          })
+          // 统一走全平台单实现：防公式注入（=+-@ 前缀）+ RFC 4180 引号转义
+          .map((cell) => csvCell(cell))
           .join(','),
       );
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');

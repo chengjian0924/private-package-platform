@@ -99,7 +99,7 @@
 
 | 编号 | 等级 | 问题 | 影响 | 整改方向 |
 | --- | --- | --- | --- | --- |
-| C-01 | **严重**（✅ A1 + D-14 已关闭） | 原生产护栏缺失导致演示账号可在生产登录；现改为本地账号体系：内置演示账号随 OIDC 一并删除，生产启动校验 `BOOTSTRAP_ADMIN_PASSWORD` 强度（≥最小长度、不含用户名、非弱口令） | 直接违反身份鉴别要求，属可被利用的越权入口 | 已落地：`productionConfigProblems` + `assertProductionReady`；`test/config.e2e-spec.ts` 覆盖 |
+| C-01 | **严重**（✅ A1 + D-14 已关闭） | 原生产护栏缺失导致演示账号可在生产登录；现改为本地账号体系：内置演示账号随 OIDC 一并删除；生产首启必须显式设置 `INITIAL_PASSWORD_ADMIN` 并通过强度校验（≥最小长度、不含用户名、非弱口令片段），未配置或默认弱口令拒绝建号 | 直接违反身份鉴别要求，属可被利用的越权入口 | 已落地：`productionConfigProblems` + `assertProductionReady`（`test/config.e2e-spec.ts` 覆盖）；bootstrap 护栏在 `AuthService.ensureBootstrapAdmin`（`test/unit/bootstrap-guard.spec.ts` 覆盖） |
 | C-02 | 重要（✅ B4 已关闭） | 无登录/发布/下载限流，`SYS_RATE_LIMITED` 定义后从未使用 | 口令与令牌可被暴力尝试；单客户端可打满上传与扫描队列 | 引入限流（按 IP + 用户 + 路由），429 返回 `Retry-After` |
 | C-03 | 重要 | 静态数据明文（SQLite + objects + quarantine），无磁盘/文件级加密要求 | 存储介质被带出或备份泄露即等同源码与凭据泄露 | 部署规范强制 LUKS/加密卷；或对 quarantine 与备份做加密 |
 | C-04 | 重要 | 审计日志仅本地 SQLite，无防删除、无异地留存、无转储，留存期未定义 | 不满足"审计记录留存不少于六个月"与防篡改要求（哈希链只能事后发现，不能阻止删除） | 审计表只追加 + 定时转储到只读存储/日志服务器；定义 180 天留存与访问控制 |
@@ -318,7 +318,7 @@ B5（出站/CA/NTP）─> 安全验证 ─> B6（隔离区加固）
 | --- | --- | --- | --- |
 | A1 | ✅ 完成 | `src/config/config.ts`（`productionConfigProblems`/`assertProductionReady`）、`src/main.ts`、`test/config.e2e-spec.ts` | 生产环境弱 bootstrap 口令（含用户名/过短/弱片段）与 HTTP 基址均拒绝启动；`ALLOW_INSECURE_BASE_URL` 显式豁免后放行；10 用例 |
 | A2 | ✅ 完成 | `scripts/backup.sh`、`scripts/restore.sh`、`docs/BACKUP_RESTORE.md` | `.backup` 快照 `integrity_check=ok`；恢复演练通过；篡改归档拒绝恢复；6 场景实测 |
-| A3 | ✅ 完成 | `scripts/build-offline.sh`、`scripts/install-offline.sh`、`docs/OFFLINE_DELIVERY.md` | 离线缓存安装 + 预装依赖兜底；离线目录 `npm test` 通过；缓存缺失时显式拒绝降级 |
+| A3 | ✅ 完成 | `scripts/build-offline.sh`、`scripts/install-offline.sh`、`docs/DEPLOYMENT.md` §3（原 OFFLINE_DELIVERY.md 已并入） | 离线缓存安装 + 预装依赖兜底；离线目录 `npm test` 通过；缓存缺失时显式拒绝降级 |
 | A-03 | ✅ 完成 | `src/security/scan.worker.ts`、`src/security/scan-runner.ts`、`security.service.ts` | dist 实测：20MB 包 `offThread=true`、`bufferDetached=true`、10ms 定时器最大间隔 12ms；1MB 恶意包发布 409 `SEC_QUARANTINED`，隔离副本与源文件字节一致，`scanMode=worker`；jest 因 `dist/scan.worker.js` 缺失自动回退 inline |
 | A-04 | ✅ 完成 | `src/db/database.service.ts`（`security_scan_jobs` 表 + 部分唯一索引）、`security.service.ts`（任务状态机 + 幂等键 + 启动恢复）、`test/security-queue.e2e-spec.ts` | 并发重复提交只产生 1 条任务与 1 个 `scanId`；中断任务重启后从 `objects/` 重扫并补写扫描记录（`package_version_id=null`）；对象缺失置 FAILED 且服务可用；3 用例 |
 | A-05 | ✅ 完成 | `src/common/disk-guard.service.ts`、`src/config/config.ts`（`storage` 阈值）、`src/app.module.ts`（`APP_GUARD`）、`storage.service.ts`（写前检查）、`health.controller.ts`、`metrics.ts`、`test/disk-guard.e2e-spec.ts` | 阈值边界（85%/95%/最小剩余）判定正确；模拟 97% 后 npm publish 返回 507 `STORAGE_READ_ONLY`，健康检查与 `/metrics` 仍可用；恢复后自动放行；3 用例 |
@@ -385,7 +385,7 @@ B5（出站/CA/NTP）─> 安全验证 ─> B6（隔离区加固）
 | --- | --- | --- |
 | `NODE_ENV` | `production` | `development` |
 | `BOOTSTRAP_ADMIN_USERNAME` | `admin`（或单位约定名） | `admin` |
-| `BOOTSTRAP_ADMIN_PASSWORD` | 一次性强口令（≥8 位、不含用户名、非弱口令）；建号后移除 | 开发示例值 |
+| `INITIAL_PASSWORD_ADMIN` | 一次性强口令（≥8 位、不含用户名、非弱口令片段），生产首启必填否则拒绝建号；建号后移除 | 开发默认 `admin123` |
 | `PASSWORD_MIN_LENGTH` / `LOGIN_MAX_FAILURES` / `LOGIN_LOCK_MINUTES` | `8` / `5` / `15` | 同左 |
 | `PUBLIC_BASE_URL` | 网关 HTTPS 地址；直连 HTTP 时须同时设置 `ALLOW_INSECURE_BASE_URL=true`（见 §12） | `http://localhost:3000` |
 | `DATA_DIR` | 本地 SSD 独立分区 | `./data/dev` |

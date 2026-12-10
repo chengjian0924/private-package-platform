@@ -25,6 +25,9 @@ export interface BackupSweepResult {
   /** 隔离区复制到备份的文件数（隔离样本可恢复、可追溯） */
   quarantineCopied: number;
   quarantineFailed: number;
+  /** 宽限期回收删除的副本数与释放字节（BACKUP_GC_DAYS=0 时恒为 0） */
+  gcRemoved: number;
+  gcBytes: number;
   /** 失败样例（最多 5 条），便于排障 */
   errors: string[];
 }
@@ -70,6 +73,8 @@ export class BackupService {
       orphanSkipped: 0,
       quarantineCopied: 0,
       quarantineFailed: 0,
+      gcRemoved: 0,
+      gcBytes: 0,
       errors: [],
     };
     if (!cfg.backup.enabled) {
@@ -136,6 +141,44 @@ export class BackupService {
       }
     }
 
+    // 宽限期回收（BACKUP_GC_DAYS，默认 0=关闭，维持「只增不删」语义）：
+    // 只删「不再被版本引用的对象副本」与「源隔离区已消失的镜像」，且必须在备份目录
+    // 停留超过宽限期（按 mtime，保守对待刚落盘/历史时钟异常的副本）。仍被引用的对象、
+    // 宽限期内的文件一律不碰；与复制阶段同为差集思路，重复执行幂等。
+    if (cfg.backup.gcDays > 0) {
+      const cutoffMs = Date.now() - cfg.backup.gcDays * 86_400_000;
+      for (const rel of await this.listFilesRecursive(cfg.backup.dir)) {
+        if (!OBJECT_KEY.test(rel)) continue; // 只认对象键，quarantine/ 等非对象内容不误伤
+        if (referenced.has(rel)) continue;
+        await this.deleteIfStale(path.join(cfg.backup.dir, rel), cutoffMs, result);
+      }
+      const quarantineBackupRoot = path.join(cfg.backup.dir, 'quarantine');
+      const liveQuarantine = new Set(quarantineFiles);
+      for (const rel of await this.listFilesRecursive(quarantineBackupRoot)) {
+        if (liveQuarantine.has(rel)) continue;
+        await this.deleteIfStale(path.join(quarantineBackupRoot, rel), cutoffMs, result);
+      }
+      if (result.gcRemoved > 0) {
+        this.logger.log(
+          `备份回收：删除 ${result.gcRemoved} 个源已不存在的副本（宽限 ${cfg.backup.gcDays} 天），` +
+            `释放 ${result.gcBytes} 字节 → ${cfg.backup.dir}`,
+        );
+        this.audit.log({
+          actorId: 'system',
+          action: 'backup.objects.gc',
+          resourceType: 'object',
+          resourceId: null,
+          result: 'success',
+          detail: {
+            dir: cfg.backup.dir,
+            gcDays: cfg.backup.gcDays,
+            removed: result.gcRemoved,
+            freedBytes: result.gcBytes,
+          },
+        });
+      }
+    }
+
     if (result.copied + result.repaired + result.quarantineCopied > 0) {
       this.logger.log(
         `包备份完成：新增 ${result.copied} 个、修复 ${result.repaired} 个、跳过 ${result.skipped} 个，` +
@@ -179,6 +222,19 @@ export class BackupService {
     await fsp.copyFile(src, tmp);
     await fsp.rename(tmp, dest);
     return { status: destStat ? 'repaired' : 'copied', bytes: srcStat.size };
+  }
+
+  /** GC 辅助：仅删除 mtime 早于截止点的备份副本；单个失败记样例不中断整轮 */
+  private async deleteIfStale(file: string, cutoffMs: number, result: BackupSweepResult): Promise<void> {
+    try {
+      const stat = await fsp.stat(file);
+      if (stat.mtimeMs > cutoffMs) return; // 宽限期内，保留
+      await fsp.rm(file, { force: true });
+      result.gcRemoved += 1;
+      result.gcBytes += stat.size;
+    } catch (err) {
+      if (result.errors.length < 5) result.errors.push(`gc ${file}: ${(err as Error).message}`);
+    }
   }
 
   /** 递归列出目录下的普通文件（相对路径，正斜杠分隔）；目录不存在时返回空数组 */

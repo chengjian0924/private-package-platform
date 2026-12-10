@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # 在线一致性备份：SQLite 走 .backup（Backup API），对象/元数据按目录快照。
 # 用法: DATA_DIR=./data/prod BACKUP_ROOT=./backups ./scripts/backup.sh [--prune]
+# 保留策略(env): RETAIN_DAYS=14 天数窗口; RETAIN_MAX=30 份数封顶(0=不限)，防高频/手工批量运行写爆备份盘
 set -euo pipefail
 
 DATA_DIR="${DATA_DIR:-./data/prod}"
 BACKUP_ROOT="${BACKUP_ROOT:-./backups}"
 RETAIN_DAYS="${RETAIN_DAYS:-14}"
+RETAIN_MAX="${RETAIN_MAX:-30}"
 
 PRUNE=0
 if [[ "${1:-}" == "--prune" ]]; then
@@ -78,6 +80,18 @@ sha256 "$ARCHIVE" >"$ARCHIVE.sha256"
 if [[ $PRUNE -eq 1 ]]; then
   find "$BACKUP_ROOT" -maxdepth 1 -type f \( -name 'yuanjian-*.tar.gz' -o -name 'yuanjian-*.tar.gz.sha256' \) \
     -mtime +"$RETAIN_DAYS" -print -delete
+  # 份数封顶：mtime 清理够不到「当天新生成」的归档——调度提频或手工批量运行时，
+  # 归档会在窗口内先堆几十份把备份盘写爆。文件名含秒级时间戳，字典序即时间序，
+  # 排序后只保留最新 RETAIN_MAX 份（0=不限）。
+  if [[ "$RETAIN_MAX" -gt 0 ]]; then
+    total="$(find "$BACKUP_ROOT" -maxdepth 1 -type f -name 'yuanjian-*.tar.gz' | wc -l | tr -d '[:space:]')"
+    if [[ "$total" -gt "$RETAIN_MAX" ]]; then
+      find "$BACKUP_ROOT" -maxdepth 1 -type f -name 'yuanjian-*.tar.gz' | sort | head -n $((total - RETAIN_MAX)) | while IFS= read -r old; do
+        rm -f "$old" "$old.sha256"
+        echo "封顶清理: $old"
+      done
+    fi
+  fi
 fi
 
 echo "备份完成: $ARCHIVE"

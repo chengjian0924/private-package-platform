@@ -14,7 +14,6 @@ import { redactText } from './logger';
  * 全局异常出口：
  * - /api/* 返回统一信封（code 为字符串错误码）
  * - /npm/* /pypi/* 返回 registry 风格错误体，保证 npm/twine 客户端可读
- * - /auth/callback 失败时重定向回控制台并带错误码，避免白屏
  */
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -61,11 +60,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     if (status >= 500) {
       this.logger.error(`[${traceId}] ${req.method} ${path} -> ${status} ${code}`);
-    }
-
-    if (path.startsWith('/auth/callback')) {
-      res.redirect(`/?auth_error=${encodeURIComponent(code)}`);
-      return;
     }
 
     if (path.startsWith('/npm') || path.startsWith('/pypi')) {

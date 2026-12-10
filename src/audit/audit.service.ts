@@ -1,7 +1,11 @@
 import { Injectable } from '@nestjs/common';
+import type { Request } from 'express';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../db/database.service';
-import { nowIso, sha256Hex } from '../common/http.util';
+import { clientIp, nowIso, sha256Hex, type IpBearingRequest } from '../common/http.util';
+
+/** logFromRequest 的最小请求形态：控制台 AuthedRequest 与 registry 原生 Request 均满足 */
+export type AuditRequest = IpBearingRequest & { traceId?: string };
 
 export interface AuditInput {
   traceId?: string | null;
@@ -55,6 +59,15 @@ export function sanitizeAuditDetail(value: unknown, depth = 0): unknown {
 @Injectable()
 export class AuditService {
   constructor(private readonly db: DatabaseService) {}
+
+  /**
+   * 请求上下文审计（阶段 2 样板收敛）：traceId / ip 从 req 单点提取，
+   * 其余字段仍由调用方显式给出——落库字段、哈希链算法与 log() 完全一致，行为不变。
+   * 仅替换「原先同时显式传 traceId + clientIp(req)」的调用点；不新增任何字段。
+   */
+  logFromRequest(req: AuditRequest, input: Omit<AuditInput, 'traceId' | 'ip'> & { traceId?: string | null }): string {
+    return this.log({ traceId: req.traceId, ip: clientIp(req), ...input });
+  }
 
   log(input: AuditInput): string {
     const createdAt = nowIso();

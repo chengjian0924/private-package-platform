@@ -1,12 +1,12 @@
 # 核心功能使用指引
 
-本文面向种子用户，按「登录 → 消费 → 发布/导入 → 补包 → 安全校验 → 审计 → 令牌」的顺序说明操作步骤。默认以开发环境 `http://localhost:3000` 为例，测试环境把地址换成 `http://localhost:3100` 即可，操作完全一致。
+本文面向种子用户，按「登录 → 消费 → 发布/导入 → 补包 → 安全校验 → 审计 → 令牌」的顺序说明操作步骤。默认以开发环境 `http://localhost:3001` 为例，测试环境把地址换成 `http://localhost:3100` 即可，操作完全一致。
 
 ## 1. 登录与账号
 
-1. 浏览器打开 `http://localhost:3000/`，输入用户名与密码登录。账号由管理员在「用户管理」中创建。
+1. 浏览器打开 `http://localhost:3001/`，输入用户名与密码登录。账号由管理员在「用户管理」中创建。
 2. 首次登录、或密码被管理员重置后，会弹出不可关闭的改密窗口；此时**不需要输入原密码**，直接设置两次新密码即可。未完成改密前，除 `/api/v1/auth/me`、改密、权限检查与登出外的接口一律返回 `AUTH_PASSWORD_CHANGE_REQUIRED`。
-3. 开发/测试环境的初始管理员由 `.env.*` 的 `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD` 在首次启动、用户表为空时创建；**生产环境建号后必须立即改密，并把该口令从环境变量中移除**（用户表非空后该变量不再生效）。
+3. 初始管理员在首次启动、用户表为空时由 `BOOTSTRAP_ADMIN_USERNAME`（默认 `admin`）+ `INITIAL_PASSWORD_ADMIN`（开发/测试默认 `admin123`）创建；**生产首启必须显式设置 `INITIAL_PASSWORD_ADMIN` 且通过强度校验，否则拒绝建号**（默认弱口令 `admin123` 不放行）。**建号后必须立即改密，并把该口令从环境变量中移除**（用户表非空后该变量不再读取，移除后重启不受影响）。
 4. 口令要求：不少于 `PASSWORD_MIN_LENGTH`（默认 8）位，不能包含用户名，不能是常见弱口令；连续 `LOGIN_MAX_FAILURES`（默认 5）次输错锁定 `LOGIN_LOCK_MINUTES`（默认 15）分钟，锁定期间即使口令正确也无法登录，成功登录后失败计数清零。
 5. 忘记密码联系管理员重置，重置后的初始密码只展示一次，且会解除锁定。
 6. 登录成功后侧边栏显示当前用户与角色；「修改密码」可随时自助改密（这里必须输入原密码），改密后其它设备上的会话立即失效。
@@ -29,10 +29,10 @@
 ### 3.1 npm
 
 ```bash
-npm config set registry http://<host>:3000/npm/
-npm login --registry http://<host>:3000/npm/     # 用户名 + 真实密码，成功后自动写入 _auth（API Token）
+npm config set registry http://<host>:3001/npm/
+npm login --registry http://<host>:3001/npm/     # 用户名 + 真实密码，成功后自动写入 _auth（API Token）
 npm publish                                     # 在包目录执行
-npm install <package> --registry http://<host>:3000/npm/
+npm install <package> --registry http://<host>:3001/npm/
 ```
 
 > 除 `npm login` 外，npm 路由的 Basic 认证只认 API Token（避免每次拉取元数据都做一次口令哈希校验）。若手工配置 `.npmrc`，`_auth` 请填 `用户名:令牌` 的 base64。
@@ -42,8 +42,8 @@ npm install <package> --registry http://<host>:3000/npm/
 ### 3.2 PyPI
 
 ```bash
-pip install --index-url http://<host>:3000/pypi/simple/ --trusted-host <host> <package>
-twine upload --repository-url http://<host>:3000/pypi/ dist/*
+pip install --index-url http://<host>:3001/pypi/simple/ --trusted-host <host> <package>
+twine upload --repository-url http://<host>:3001/pypi/ dist/*
 ```
 
 支持 wheel 与 sdist；上传时校验文件名与版本号合法性、重复版本、运行时标签（声明 `requires_python` 时）。版本号按 PEP 440 相等语义归一，`1.0` 与 `v1.0` / `1.0.0` 视为同一版本，重复上传会被拒绝。
@@ -52,56 +52,16 @@ twine upload --repository-url http://<host>:3000/pypi/ dist/*
 
 入口：「批量导入」，按页面步骤条依次操作。
 
-> **当前版本是免清单模式**：直接把 `.tgz` / `.whl` / `.tar.gz`（或一个 `.zip`）拖进「上传包文件」，服务端从包内 `package.json` 或文件名识别出包名与版本，自动建批次；随后仍是「全量校验 → 确认入库」。下面步骤 1–2 的清单解析说明为历史设计留档，界面已不再要求清单文件。
+> **当前版本是免清单模式**：直接把 `.tgz` / `.whl` / `.tar.gz`（或一个 `.zip`）拖进「上传包文件」，服务端从包内 `package.json` 或文件名识别出包名与版本，自动建批次；随后仍是「全量校验 → 确认入库」。v1.0 设计的清单文件导入（`.json` / `.csv` / requirements `.txt`）已于 2026-12-08 确认移出范围，界面与接口均不再提供。
 >
 > **幂等**：同一批包的内容指纹（文件 sha256 + 包身份 + 运行时目标）相同且上一次批次还没结束时，服务端直接复用那个批次并返回 `deduplicated: true`，页面顶部会提示「内容重复，已复用已有批次」——双击上传、浏览器重发、网络重试都不会重复落盘或重复扫描。若该批次已经校验过，会直接跳到「入库」步骤。文件名和版本相同但文件内容不同（重新打包过）不算重复，会正常新建批次。
 
-### 步骤 1：准备清单文件
+### 步骤 1：上传包文件
 
-支持 `.json`、`.csv`、requirements `.txt` 三种格式，单文件不超过 `MAX_MANIFEST_BYTES`（默认 10 MB），条目不超过 `MAX_ITEMS`（默认 5000）。
+1. 拖拽或选择 `.tgz` / `.whl` / `.tar.gz` 包文件，可一次多选；也支持上传一个 `.zip`，由服务端自动解包（单层，≤200 文件 / ≤2000 条目，单文件 ≤200 MB）。
+2. 点击「上传并自动识别」，服务端从文件名与包内元数据（`package.json` / wheel 标签）识别包名、版本与生态，自动建批次；顶部显示批次号，结果区列出识别出的条目。
 
-JSON（推荐，必须声明 `targets`）：
-
-```json
-{
-  "schemaVersion": "1.0",
-  "ecosystem": "npm",
-  "targets": { "node": "20.11.0" },
-  "items": [
-    { "name": "lodash", "version": "4.17.21", "file": "lodash-4.17.21.tgz", "sha256": "可选" }
-  ]
-}
-```
-
-- `ecosystem` 可为 `npm` / `pypi` / `mixed`；`mixed` 时每个条目需单独写 `ecosystem`。
-- npm 条目必须声明 `targets.node`，PyPI 条目必须声明 `targets.python`，否则返回 `TARGET_UNDECLARED`。
-- JSON 支持 `optional` 字段与未知字段告警（未知字段会被忽略并在预览中提示）。
-
-CSV（表头固定，`sha256` 可留空）：
-
-```csv
-ecosystem,name,version,file,sha256
-npm,lodash,4.17.21,lodash-4.17.21.tgz,
-pypi,requests,2.32.3,requests-2.32.3-py3-none-any.whl,
-```
-
-requirements `.txt`：仅支持 `name==version` 精确固定版本，可选 `--hash=sha256:<64位>`；`-e`、`-r` 等写法会被明确拒绝。CSV 与 requirements 未声明 targets 时，使用服务端默认运行时目标（`DEFAULT_NODE_TARGET` / `DEFAULT_PYTHON_TARGET`）。
-
-### 步骤 2：上传清单并预览
-
-1. 选择生态（仅对 CSV / requirements 生效）。
-2. 拖拽或点击选择清单文件，点击「上传并解析」。
-3. 预览区展示总条目数、生态分布、新增版本数与已存在版本数，以及解析告警；顶部显示批次号。
-
-解析失败会直接提示具体错误码与原因（如 `MANIFEST_FIELD_MISSING`、`MANIFEST_DUPLICATE_ITEM`、`MANIFEST_FORMAT_INVALID`）。
-
-### 步骤 3：上传包文件
-
-1. 拖拽或选择本次清单对应的包文件，可一次多选；也支持上传一个 `.zip`，由服务端自动解包。
-2. 点击「上传包文件」，结果区展示接收文件数、匹配条目数与未匹配条目序号。
-3. 文件名需与清单 `file` 字段一致（支持路径前缀，如 `dist/lodash-4.17.21.tgz`）。
-
-### 步骤 4：全量校验与入库
+### 步骤 2：全量校验与入库
 
 1. 选择入库模式：
    - `partial`（默认）：通过项入库，失败项跳过；
@@ -109,7 +69,7 @@ requirements `.txt`：仅支持 `name==version` 精确固定版本，可选 `--h
 2. 点击「开始全量校验」，逐条展示校验结果与失败原因：
    - S1 文件完整性：文件存在、SHA256 匹配、压缩包可读；
    - S2 版本号合法性：npm 遵循 semver，PyPI 遵循 PEP 440（含 `v` 前缀、epoch、pre/post/dev 别名等完整写法）；
-   - S3 重复版本：同一包同一版本不可重复入库。PyPI 按 PEP 440 **相等语义**判重，`1` / `1.0` / `1.0.0` / `v1.0` 视为同一个版本，只保留最早入库的一个；文件名与清单版本只需语义等价即可，不要求字符串完全相同；
+   - S3 重复版本：同一包同一版本不可重复入库。PyPI 按 PEP 440 **相等语义**判重，`1` / `1.0` / `1.0.0` / `v1.0` 视为同一个版本，只保留最早入库的一个；文件名与包内元数据版本只需语义等价即可，不要求字符串完全相同；
    - S4 依赖声明：**不做跨包兼容性判定**，依赖字段按白名单原样透传到 packument。私有源只负责存储，由下游 `npm` / `pip` 客户端在安装时按自身需求解析版本；入库时若拿「当前已入库版本集合」去比对依赖区间，会把「依赖包还没导全」误判成消费方不兼容并跳过入库；
    - S5 运行时版本：npm / PyPI 均为**通用仓库**，面向任意运行时版本的包均可入库。npm 的 `engines.node` / `os` / `cpu` 与 PyPI 的 `requires_python` / wheel 标签（python/abi/platform）都只作为元数据记录并给出提示告警，**不阻断入库**；由 `npm` / `pip` 在拉取时按客户端环境自行挑选兼容包。
 3. 查看无误后点击「确认入库」，成功后提示入库数量，可在「包管理」中检索到新包。
@@ -120,7 +80,7 @@ requirements `.txt`：仅支持 `name==version` 精确固定版本，可选 `--h
 ### 上报缺失依赖（CI / 构建脚本）
 
 ```bash
-curl -X POST http://<host>:3000/api/v1/dependency-reports \
+curl -X POST http://<host>:3001/api/v1/dependency-reports \
   -H 'Authorization: Bearer yj_xxx' \
   -H 'Content-Type: application/json' \
   -d '{
@@ -254,12 +214,12 @@ curl -X POST http://<host>:3000/api/v1/dependency-reports \
 
 ### 9.1 字典管理（管理员）
 
-入口：侧边栏「字典管理」，仅 `admin` 可见（权限点 `config:manage`）。四组运行时配置，保存后立即生效、无需重启，并写入审计（`config.dictionary.update`）。三角色（console / npm / pypi）是独立进程，但共享同一个 SQLite 库（WAL）：字典覆盖层会按 `DICTIONARY_SYNC_INTERVAL_MS`（默认 1000 毫秒，范围 0–60000，0 表示每次读取都回读）自动回读共享库，因此在控制台里改配置，**全部服务进程都会同步生效**，不需要逐个重启容器；保存方进程本身是零延迟生效。
+入口：侧边栏「字典管理」，仅 `admin` 可见（权限点 `config:manage`）。六组共 17 项运行时配置，保存后立即生效、无需重启，并写入审计（`config.dictionary.update`）。保存为全量提交：保存过的项显示「已覆盖」，以字典值为准、不再跟随环境变量；已覆盖的项点行内「恢复默认」即删除覆盖回到环境基线，顶部「恢复全部默认」一次清空（审计 `config.dictionary.reset`，操作幂等）。三角色（console / npm / pypi）是独立进程，但共享同一个 SQLite 库（WAL）：字典覆盖层会按 `DICTIONARY_SYNC_INTERVAL_MS`（默认 1000 毫秒，范围 0–60000，0 表示每次读取都回读）自动回读共享库，因此在控制台里改配置，**全部服务进程都会同步生效**，不需要逐个重启容器；保存方进程本身是零延迟生效。
 
 1. **限流参数**：总开关、窗口长度与认证 / 写入 / 读取三类上限。认证类只统计真正校验凭据的入口（`/api/v1/auth/login`、`/api/v1/auth/change-password`），因此调小认证上限只会影响登录与改密；令牌列表 / 签发 / 吊销、`/auth/me` 等已登录接口按读 / 写配额计数，不会被登录限流误伤。改小窗口后当前窗口内的计数会被重置。
 2. **漏洞扫描与校验**：扫描总开关、强制签名、漏洞库未初始化时拦截。关闭扫描后，普通用户侧栏不再显示「安全校验」，批量导入页只保留上传卡并直接入库。
 3. **保留与清理**：软删除包可恢复天数（默认 30）与日志文件保留天数（默认 180），填 `0` 表示不自动清理。
-4. **包文件备份**：启用开关 + 备份间隔（分钟，1–10080）。开启后按间隔把已入库的包文件增量复制到备份目录（默认 `<DATA_DIR>/backups`，与 `objects/` 同构，可直接按 `<sha 前 2 位>/<sha256>` 找回）。关闭只停止后续备份，**已有备份不会被删除**；备份不参与保留期清理，源包被硬删除后备份仍在。间隔决定时效窗口：60 分钟意味着最近一小时入库的包最坏情况下还没进备份，要更实时就调小；每轮只补齐缺失文件，不改动已有备份。
+4. **包文件备份**：启用开关 + 备份间隔（分钟，1–10080）+ 备份副本宽限回收（天，0–3650，默认 0）。开启后按间隔把已入库的包文件增量复制到备份目录（默认 `<DATA_DIR>/backups`，与 `objects/` 同构，可直接按 `<sha 前 2 位>/<sha256>` 找回）。关闭只停止后续备份，**已有备份不会被删除**；备份不参与保留期清理，源包被硬删除后备份仍在。间隔决定时效窗口：60 分钟意味着最近一小时入库的包最坏情况下还没进备份，要更实时就调小；每轮只补齐缺失文件，不改动已有备份。宽限回收默认 0=「只增不删」；备份目录有容量压力时可调大，每轮备份末尾会清理「已不被任何版本引用且存放超过该天数」的副本，仍被引用的副本任何天数都不会删，回收动作写入审计 `backup.objects.gc`。机制B（backup.sh 整机归档）的天数/份数上限由脚本环境变量控制，不在字典内。
 5. **缺包自动上报**（`missing.autoReport`）：开启后，下游把本平台设为 npm / PyPI 源、拉取包失败时会自动登记缺失依赖（含来源 IP）；关闭只停新增，已有记录保留。显式上报接口始终可用。
 6. **上传大小上限**（`limits.maxNpmUploadBytes` / `limits.maxPypiUploadBytes`）：分别限制 npm 解包后与 twine 单文件大小，默认 200 MB，保存后即时生效。硬天花板由环境变量 `MAX_NPM_PUBLISH_BYTES` / `MAX_PYPI_PUBLISH_BYTES` 控制（默认 288 MB，需重启），字典值不可超过它；wheel 走磁盘落盘，不占请求体内存。
 7. **签名与漏洞库强制**：`security.requireSignature` 开启后未签名或验签失败按高危处理；`security.requireAdvisoryDb` 开启后本地漏洞库为空按高危处理，避免拿到虚假的 ALLOW。
@@ -291,8 +251,7 @@ curl -X POST http://<host>:3000/api/v1/dependency-reports \
 | `AUTH_USER_DISABLED` | 账号已被禁用 | 联系管理员启用 |
 | `AUTH_FORBIDDEN` | 当前角色无该操作权限 | 联系管理员调整角色 |
 | `SYS_CONFLICT` | 用户名等唯一资源冲突 | 换一个用户名 |
-| `TARGET_UNDECLARED` | JSON 清单缺少 targets | 补 `targets.node` / `targets.python` |
-| `MANIFEST_FORMAT_INVALID` | 清单格式不支持或解析失败 | 检查扩展名与文件内容 |
+| `TARGET_UNDECLARED` | 批次未声明运行时目标（仅告警，不阻断入库） | 通用源场景可忽略；下游有统一运行时再配置 `DEFAULT_NODE_TARGET` / `DEFAULT_PYTHON_TARGET` |
 | `PKG_FILE_UNMATCHED` | 清单条目未匹配到上传文件 | 核对文件名与 `file` 字段 |
 | `PKG_VERSION_DUPLICATE` | 版本已存在 | 升级版本号或先删除旧版本 |
 | `BATCH_HAS_BLOCKING_ITEMS` | strict 模式存在失败项 | 改用 partial 或修复失败项 |

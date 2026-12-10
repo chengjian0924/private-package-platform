@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Put, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Put, Req, UseGuards } from '@nestjs/common';
 import { ApiError } from '../common/errors';
 import { clientIp } from '../common/http.util';
 import { AuthGuard, RequirePermission, type AuthedRequest } from '../auth/auth.guard';
@@ -30,17 +30,41 @@ export class DictionaryController {
     }
     const groups = this.dictionary.save(body.values, req.user?.id ?? null);
     // 配置变更直接影响限流与扫描行为，全部落审计；值本身不敏感，原样记录便于追溯
-    this.audit.log({
-      traceId: req.traceId ?? null,
+    this.audit.logFromRequest(req, {
       actorId: req.user?.id ?? null,
       actorTokenHash: req.user?.tokenId ?? null,
       action: 'config.dictionary.update',
       resourceType: 'sys_dictionary',
       resourceId: 'all',
       result: 'success',
-      ip: clientIp(req),
       detail: { values: body.values as Record<string, unknown> },
     });
     return { groups };
+  }
+
+  /** 恢复默认（单项）：删除该 key 的覆盖行，回到 env 基线；幂等 */
+  @Delete(':key')
+  resetOne(@Req() req: AuthedRequest, @Param('key') key: string) {
+    return this.resetShared(req, key);
+  }
+
+  /** 恢复默认（全部）：清空覆盖行，整体回到 env 基线 */
+  @Delete()
+  resetAll(@Req() req: AuthedRequest) {
+    return this.resetShared(req);
+  }
+
+  private resetShared(req: AuthedRequest, key?: string) {
+    const keys = this.dictionary.reset(key);
+    this.audit.logFromRequest(req, {
+      actorId: req.user?.id ?? null,
+      actorTokenHash: req.user?.tokenId ?? null,
+      action: 'config.dictionary.reset',
+      resourceType: 'sys_dictionary',
+      resourceId: key ?? 'all',
+      result: 'success',
+      detail: { keys },
+    });
+    return { groups: this.dictionary.describe(), resetKeys: keys };
   }
 }

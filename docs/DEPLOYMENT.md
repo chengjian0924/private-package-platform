@@ -18,7 +18,7 @@
 | `deploy/nginx-yuanjian.conf` | Nginx 站点样例（**可选**，仅在切回 TLS 网关时使用） |
 | `scripts/build-offline.sh` / `install-offline.sh` | 离线包构建与目标机安装 |
 | `scripts/backup.sh` / `restore.sh` | 一致性备份与恢复 |
-| `docs/OFFLINE_DELIVERY.md` | 离线产物结构与降级策略 |
+| 离线交付与安装 | 本文 §3（原 `OFFLINE_DELIVERY.md`，2026-12-09 并入） |
 | `docs/BACKUP_RESTORE.md` | 备份范围、RPO/RTO、演练步骤 |
 | `docs/ALERT_RULES.md` | `/metrics` 抓取配置与 16 条告警规则 |
 | `docs/USER_GUIDE.md` | 控制台与 npm / pip / twine 客户端接入 |
@@ -57,25 +57,69 @@ sudo chmod 700 /var/lib/yuanjian/quarantine
 
 > 隔离区与业务数据**不同卷**是有意设计：恶意样本随常规备份扩散时，可单独排除该卷。
 
-## 3. 离线安装
+## 3. 离线交付与安装（裸机 / systemd 形态）
 
-在可联网构建机出包，目标机断网安装：
+> 采用「离线缓存为主 + 预装依赖兜底」。**容器化交付**（docker save 镜像归档）走另一条路径，见 [CONTAINER_DEPLOYMENT.md](CONTAINER_DEPLOYMENT.md) §3–§4。本节内容原属独立文档 `OFFLINE_DELIVERY.md`，2026-12-09 并入。
+
+### 3.1 交付产物（构建机 `./scripts/build-offline.sh` 产出，默认目录 `./dist-offline`）
+
+| 产物 | 作用 | 是否必需 |
+| --- | --- | --- |
+| `yuanjian-app-<版本>-<日期>.tar.gz` | 应用源码（不含 `node_modules`/`data`/`dist`） | 必需 |
+| `yuanjian-npm-cache-<版本>-<日期>.tar.gz` | npm 离线缓存，目标机据此 `npm ci --offline` 重建依赖 | 必需（可审计路径） |
+| `yuanjian-node_modules-<版本>-<日期>.tar.gz` | 预装依赖，仅在无 npm 或缓存不兼容时兜底 | 可选 |
+| `MANIFEST.txt` / `MANIFEST.sha256` | 构建环境信息与产物校验和 | 必需 |
+
+构建脚本行为：校验 Node ≥ 22.5 与 `npm`/`rsync`/`tar` 可用 → `npm ci --cache dist-offline/npm-cache`（独立缓存目录，不污染本机 `~/.npm`）→ `npm run typecheck && npm run build`（不可构建直接失败，不产出残次包）→ 打包并生成逐文件 sha256。
+
+> 构建机与目标机的 **npm 主版本需一致**。离线缓存是内容寻址结构，跨主版本可能出现 `ENOTCACHED`。
+
+### 3.2 安装（内网目标机，先校验再安装）
 
 ```bash
-# 构建机
-./scripts/build-offline.sh           # 产物默认在 ./dist-offline
-# 产物：yuanjian-app-<版本>-<日期>.tar.gz / yuanjian-npm-cache-... / yuanjian-node_modules-... / MANIFEST.sha256
-
-# 目标机（先校验再安装）
 sha256sum -c MANIFEST.sha256
-./scripts/install-offline.sh /opt/yuanjian/delivery /opt/yuanjian
+
+./scripts/install-offline.sh /opt/yuanjian/delivery /opt/yuanjian                     # 标准：缓存重建依赖
+./scripts/install-offline.sh /opt/yuanjian/delivery /opt/yuanjian --fallback-node-modules  # 兜底：显式用预装依赖
+./scripts/install-offline.sh /opt/yuanjian/delivery /opt/yuanjian --force             # 覆盖安装（旧目录改名保留）
+./scripts/install-offline.sh /opt/yuanjian/delivery /opt/yuanjian --with-test         # 安装后跑完整 e2e（需 devDependencies）
 ```
 
-关键约束（详见 `docs/OFFLINE_DELIVERY.md`）：
+安装后目录：`/opt/yuanjian/app/`（应用与 `dist/`）+ `/opt/yuanjian/npm-cache/`（离线缓存，后续升级复用）。
 
-- 缓存不可用时**拒绝自动降级**，必须显式加 `--fallback-node-modules`。
-- 目录非空且未加 `--force` 时拒绝安装，不会静默覆盖；旧目录保留为 `app.pre-install-<时间戳>`。
-- `npm ci --offline --ignore-scripts`，不执行依赖生命周期脚本。
+行为约束：
+
+- 先按 `MANIFEST.sha256` 校验全部产物，任一不匹配即中止（退出码 1）。
+- 应用目录非空且未加 `--force` 时拒绝安装（退出码 4），旧目录保留为 `app.pre-install-<时间戳>`，不会静默覆盖。
+- `npm ci --offline --ignore-scripts`：默认不执行依赖生命周期脚本，降低供应链风险；确需安装脚本的依赖须评估后手工执行。
+- 缓存安装失败且未显式 `--fallback-node-modules` 时中止（退出码 5），**不静默降级**。
+
+### 3.3 离线安装验收标准
+
+| 项 | 标准 |
+| --- | --- |
+| 完整性 | `sha256sum -c MANIFEST.sha256` 全部 OK |
+| 依赖来源 | 安装日志出现 `npm ci --offline` 且无网络请求；`npm ls --omit=dev` 无缺失 |
+| 构建 | `npm run build` 通过，`dist/main.js` 存在 |
+| 功能 | `--with-test` 时全量测试套件通过（当前基线 71 套件 / 500 用例，以仓库实际为准） |
+| 启动 | 生产配置启动后 `/api/v1/health` 返回 `status: ok` |
+| 断网验证 | 目标机断开公网后重复安装与启动，行为一致 |
+
+### 3.4 常见问题
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `npm error code ENOTCACHED` | 缓存未含某 tarball，或 npm 主版本不一致 | 同版本 npm 重跑 `build-offline.sh`；或临时 `--fallback-node-modules` |
+| `npm ci` 报 lockfile 不一致 | 交付包内 `package-lock.json` 与 `package.json` 不匹配 | 回构建机重跑 `npm ci` 后重新打包，不要手工改 lock |
+| 测试失败提示找不到 jest | 使用了 `--omit=dev` 或预装包被裁剪 | 预装包保留全量依赖；测试只在 `--with-test` 时执行 |
+| `Optional chaining` 报错 | 目标机 Node 低于 22.5 | 升级 Node（启动校验也会直接拒绝低版本） |
+| 安全扫描提示依赖漏洞 | 交付缓存中依赖版本落后 | 构建机升级依赖重新出包，不在目标机打补丁 |
+
+### 3.5 升级与回滚（离线形态特有）
+
+- **升级**：新版本重新 `build-offline.sh`，目标机 `install-offline.sh <新交付目录> <安装根目录> --force`；旧应用目录自动保留为 `app.pre-install-<时间戳>`。
+- **回滚**：停服 → `app.pre-install-<时间戳>` 改回 `app` → 启动；涉及数据库变更先按 §8 恢复升级前备份。
+- 离线缓存跨版本可复用，`npm ci` 按新 lock 只取缺失的包。通用升级/停机摘流见 §10。
 
 ## 4. 生产配置
 
@@ -98,7 +142,8 @@ SECURITY_SCAN_RETENTION_DAYS=180
 
 # 首次启动建号用的初始管理员（用户表非空后不再生效；建号成功后从该文件移除）
 BOOTSTRAP_ADMIN_USERNAME=admin
-BOOTSTRAP_ADMIN_PASSWORD=<一次性强口令，≥8 位且不含用户名>
+# 生产首启必填：未设置或不满足强度（≥8 位、不含用户名、非常见弱口令片段）时，启动即拒绝建号
+INITIAL_PASSWORD_ADMIN=<一次性强口令，≥8 位且不含用户名>
 
 # 口令策略与失败锁定
 PASSWORD_MIN_LENGTH=8
@@ -120,7 +165,7 @@ sudo chmod 600 /opt/yuanjian/.env.production
 
 | 校验项 | 要求 |
 | --- | --- |
-| `BOOTSTRAP_ADMIN_PASSWORD` | 若配置则必须满足强度：≥ `PASSWORD_MIN_LENGTH` 位、不含用户名、非常见弱口令 |
+| `INITIAL_PASSWORD_ADMIN` | 生产首启（用户表为空）必填并满足强度：≥ `PASSWORD_MIN_LENGTH` 位、不含用户名、非常见弱口令片段；未配置或不达标（含默认值 `admin123`）时启动拒绝建号。建号成功后从本文件移除，重启不受影响 |
 | `PUBLIC_BASE_URL` | 必须 `https://`；当前直连形态需显式 `ALLOW_INSECURE_BASE_URL=true`（或按入口写 console/npm/pypi），启动时对每个被豁免的入口单独打印明文告警 |
 | Node.js | ≥ 22.5 |
 | `DATA_DIR` | 可创建且可写 |
@@ -198,26 +243,69 @@ curl -fsSI http://yuanjian.example.internal/ | head -1          # 301
 | 7 | 200MB 上传 | 经直连入口用 twine / npm publish 上传 200MB 包并确认入库（业务上限 `MAX_NPM_UPLOAD_BYTES` / `MAX_PYPI_UPLOAD_BYTES` 默认 200MB，可在字典管理调整；HTTP 天花板 288MB，网关 300m） |
 | 8 | 指标抓取 | 本机 `curl -H "Authorization: Bearer $METRICS_TOKEN" http://127.0.0.1:3000/metrics` → 22 项 `yj_*` |
 | 9 | 淘汰样本隔离 | 上传含 critical 风险的样本 → 403 `SEC_BLOCKED`；含 high → 409 `SEC_QUARANTINED`，隔离目录权限 0700/0600 |
-| 10 | 备份恢复演练 | 执行 `scripts/backup.sh`，在测试目录 `restore.sh` 还原后 `PRAGMA integrity_check` 为 `ok`（见 `docs/BACKUP_RESTORE.md`） |
+| 10 | 备份恢复演练 | 按 8.1 节启用机制 B 且 `status` 显示 success；另在测试目录执行一次 `restore.sh` 还原后 `PRAGMA integrity_check` 为 `ok`（见 `docs/BACKUP_RESTORE.md`） |
 | 11 | 漏洞库导入 | 控制台导入 CVE/CNVD/OSV 快照，`POST /api/v1/security/rescan` 返回统计 |
-| 12 | 审计转储 | `scripts/audit-dump.mjs` 退出码 0 且哈希链校验通过，快照行数与库内 `COUNT(*)` 一致（见 8.1 节） |
+| 12 | 审计转储 | `scripts/audit-dump.mjs` 退出码 0 且哈希链校验通过，快照行数与库内 `COUNT(*)` 一致（见 8.2 节） |
 
 验收完成后将结果写入上线记录（含每项的命令输出片段与时间）。
 
 ## 8. 备份与恢复
 
+平台有两套互补的备份（详细语义与恢复步骤见 [BACKUP_RESTORE.md](BACKUP_RESTORE.md)）：
+
+- **机制 A**：应用内包对象增量副本，由 console 进程周期执行，**随容器启动自动开启，零配置**（默认每小时、写入 `<DATA_DIR>/backups`；间隔/开关/宽限回收可在「字典管理 → 包文件备份」运行时调整）。
+- **机制 B**：`backup.sh` 整机归档（SQLite 一致性快照 + 对象 + 批次元数据打包），**不会随容器自动运行**，需按下节步骤在宿主一次性启用。手工执行一次的等价命令（全部在镜像内运行，宿主机无需 node / sqlite3）：
+
 ```bash
-# 每日备份（cron 建议 02:30，先摘流或确认低峰）
-sudo -u yuanjian DATA_DIR=/var/lib/yuanjian/data QUARANTINE_DIR=/var/lib/yuanjian/quarantine \
-  /opt/yuanjian/scripts/backup.sh /var/backups/yuanjian
+sudo docker run --rm -v yuanjian_data:/var/lib/yuanjian/data -v /srv/yuanjian-backups:/backups \
+  -e DATA_DIR=/var/lib/yuanjian/data -e BACKUP_ROOT=/backups -u 10001:10001 \
+  yuanjian:arm64 /app/scripts/backup.sh --prune
 ```
 
+### 8.1 机制 B 启用操作步骤（部署时在宿主执行一次）
+
+**前置确认（3 项）**：
+
+1. 目标机已加载与自身架构一致的 `yuanjian` 镜像：`docker images | grep yuanjian`；amd64 机器在后续命令前设 `YJ_ARCH=amd64`，否则报 `exec format error`。
+2. compose 以默认项目名 `yuanjian` 部署（数据卷全名 `yuanjian_data`，脚本按此名挂载）。
+3. 执行账号具备 docker 与 crontab 权限（用 root 即可）。**无需在宿主安装 sqlite3**——备份与字典读取都在镜像内执行（镜像已内置 sqlite3 CLI）。
+
+**步骤**：
+
+```bash
+# ① 放置控制脚本到固定路径（cron 引用绝对路径，装好后不要再移动）
+sudo mkdir -p /opt/yuanjian/deploy
+sudo cp deploy/backup-control.sh /opt/yuanjian/deploy/
+
+# ② 一键启用（幂等）：建备份目录并按 10001:10001 授权 → 装 cron（默认每天 02:10）→ 立即验证跑一轮
+sudo /opt/yuanjian/deploy/backup-control.sh enable
+
+# ③ 验证：LAST_STATUS=success、cron 条目已装、归档与校验和存在
+sudo /opt/yuanjian/deploy/backup-control.sh status
+ls -lh /srv/yuanjian-backups/          # 应看到 yuanjian-<时间戳>.tar.gz 与同名 .sha256
+
+# ④ 次日复核自动运行（cron 输出落日志；status 的历史记录同步更新）
+sudo tail -20 /var/log/yuanjian-backup.log
+```
+
+**自定义参数**（全部有默认值，不改也能跑）：cron 时间 `YJ_CRON_EXPR`、备份根目录 `YJ_BACKUP_ROOT`（默认 `/srv/yuanjian-backups`）、保留 14 天 / 30 份 `YJ_RETAIN_DAYS`/`YJ_RETAIN_MAX`、镜像 `YJ_IMAGE`/`YJ_ARCH`、日志 `YJ_LOG`。注意：enable 时临时 `export` 只影响当次验证，**cron 后续按脚本内默认值运行**——要长期生效须二选一：改 `backup-control.sh` 头部默认值后重跑 `enable`（幂等，重装 cron 条目），或在 crontab 该行命令前加 `YJ_XXX=值` 环境变量前缀。
+
+**运行行为与排查**：
+
+- 每轮 `run` 先查字典总闸 `backup.enabled`：为 `false` 时跳过本轮（状态记 `skipped_by_dictionary`），控制台恢复为 `true` 或「恢复默认」后下一轮自动恢复；读取异常一律放行（fail-open，备份是安全网）。
+- 并发互斥：上一轮未结束本轮记 `skipped_locked`；异常残留锁超过 `YJ_LOCK_TTL`（默认 2h）自动自愈。
+- 失败计数：`LAST_STATUS=failed` 时看 `/srv/yuanjian-backups/.control/last_error`，`CONSECUTIVE_FAILURES` 连续 ≥2 次建议人工介入。
+- 停用：`sudo /opt/yuanjian/deploy/backup-control.sh disable`（只移除 cron，**不动任何备份数据**）。
+- 磁盘账：归档每份都是全量，占用 ≈ 份数 × 数据体量；提高频率前先同步下调 `YJ_RETAIN_DAYS`/`YJ_RETAIN_MAX`。
+
+
 - 备份内容：SQLite 一致性快照（`sqlite3 .backup`，非直接拷贝）、`objects/`、批次元数据；**默认排除隔离区**。
+- 保留上限：`RETAIN_DAYS=14` 天 + `RETAIN_MAX=30` 份（`backup-control.sh` 对应 `YJ_RETAIN_MAX`，0=不限）。每份都是全量归档，提频前先算磁盘账；机制 A 副本目录可选 `BACKUP_GC_DAYS` 宽限回收（默认 0=只增不删，见 `docs/BACKUP_RESTORE.md` §2.3）。
 - RPO = 备份间隔（建议 24h）；RTO ≈ 恢复脚本耗时 + 服务启动（分钟级）。
 - 恢复后必须校验 `PRAGMA integrity_check = ok` 并抽查 3 个包的下载哈希。
 - 异地/离线副本尚未自动化，需按主机备份策略另行落实。
 
-### 8.1 审计日志转储（C-04，上线前必须项）
+### 8.2 审计日志转储（C-04，上线前必须项）
 
 审计日志除库内哈希链外，必须每日转储到**独立只读存储**（独立挂载卷，与 `DATA_DIR` 物理隔离），留存 ≥180 天：
 
@@ -274,4 +362,4 @@ sudo -u yuanjian AUDIT_DUMP_DIR=/var/lib/yuanjian/audit-dump \
 - 证书轮换与 Nginx 自身监控（`nginx_exporter`）不在交付范围（仅切回网关后相关）。
 - 静态数据未做应用层加密，保密性依赖磁盘加密卷。
 - 单点部署：进程/主机/磁盘任一故障即中断服务，RTO 取决于值守响应；`Restart=always` 只覆盖进程级故障。
-- 审计日志已支持每日转储独立只读存储（8.1 节，C-04 已闭环）：库内哈希链可发现篡改；转储目录须挂载独立卷并纳入主机备份策略，**异地留存仍需按主机备份策略另行落实**。
+- 审计日志已支持每日转储独立只读存储（8.2 节，C-04 已闭环）：库内哈希链可发现篡改；转储目录须挂载独立卷并纳入主机备份策略，**异地留存仍需按主机备份策略另行落实**。

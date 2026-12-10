@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import * as semver from 'semver';
 import { ApiError } from '../common/errors';
+import { safeJson } from '../common/json.util';
 import { nowIso } from '../common/http.util';
 import { likeContains } from '../common/sql.util';
 import { DatabaseService, isUniqueViolation } from '../db/database.service';
@@ -71,6 +72,8 @@ export interface InsertVersionInput {
 export interface InsertVersionOptions {
   /** 仅管理员复核放行隔离包时使用，跳过安全扫描；调用方必须记录审计 */
   skipSecurityScan?: boolean;
+  /** 调用方已持有与对象文件逐字节一致的包内容（批量导入 commit 阶段），透传给 prepareScan 免去重复整读 */
+  scanBuffer?: Buffer;
 }
 
 export function normalizeVersion(ecosystem: Ecosystem, version: string): string {
@@ -171,11 +174,12 @@ export class PackagesService {
   /**
    * 对已落对象的版本执行安全扫描闸门，返回 gate（BLOCK/QUARANTINE 直接抛错）。
    * 抽出为公开方法，供批量导入在事务外完成异步扫描、再把 gate 交给原子写入。
+   * preloaded：调用方内存里已有的包 buffer（内容寻址保证与对象文件一致）；缺省时才读对象库。
    */
-  async prepareScan(input: InsertVersionInput): Promise<GateResult | null> {
+  async prepareScan(input: InsertVersionInput, preloaded?: Buffer): Promise<GateResult | null> {
     if (!getConfig().security.scanEnabled) return null;
     try {
-      const buffer = await this.storage.readObject(input.sha256);
+      const buffer = preloaded ?? (await this.storage.readObject(input.sha256));
       const gate = await this.security.scanAndGate({
         ecosystem: input.ecosystem,
         name: input.name,
@@ -217,7 +221,7 @@ export class PackagesService {
       input.version,
       normalizeArchKey(input.ecosystem, input.archKey),
     );
-    const gate = options?.skipSecurityScan ? null : await this.prepareScan(input);
+    const gate = options?.skipSecurityScan ? null : await this.prepareScan(input, options?.scanBuffer);
     return this.insertVersionSync(input, normalizedVersion, gate);
   }
 
@@ -258,7 +262,7 @@ export class PackagesService {
     if (!pkg) throw new ApiError('PKG_NOT_FOUND', { name });
 
     const custom: Record<string, string> = pkg.dist_tags
-      ? ((safeJson(pkg.dist_tags) as Record<string, string>) ?? {})
+      ? safeJson<Record<string, string>>(pkg.dist_tags, {})
       : {};
     for (const [tag, version] of Object.entries(tags)) {
       if (tag === 'latest') continue;
@@ -672,8 +676,8 @@ export class PackagesService {
         canRestore: (isOwner || isAdmin) && deleted,
         // 彻底删除仅管理员可见，粒度与软删除一致：active 和已删除行都能硬删，隔离行不行
         canPurge: isAdmin && (isActive || deleted),
-        metadata: v.metadata ? safeJson(v.metadata) : null,
-        compatibility: v.compatibility ? safeJson(v.compatibility) : null,
+        metadata: v.metadata ? safeJson<Record<string, unknown> | null>(v.metadata, null) : null,
+        compatibility: v.compatibility ? safeJson<Record<string, unknown> | null>(v.compatibility, null) : null,
         // 已删除/隔离版本不暴露下载地址：registry 侧本来也会 404，前端更不该给按钮
         downloadUrl: isActive
           ? ecosystem === 'npm'
@@ -728,7 +732,7 @@ export class PackagesService {
     }
 
     for (const row of selected.values()) {
-      const meta = row.metadata ? (safeJson(row.metadata) as Record<string, unknown>) : {};
+      const meta = row.metadata ? safeJson<Record<string, unknown>>(row.metadata, {}) : {};
       const dist = (meta.dist as Record<string, string>) || {};
       versions[row.version] = {
         // 白名单字段与原包 package.json 保持一致；dsh 供 harness 识别组合包
@@ -754,7 +758,7 @@ export class PackagesService {
 
     const latestMeta = latest ? (versions[latest] as Record<string, unknown>) : {};
     // 自定义标签（beta/next 等）合并输出；指向已下架/隔离版本的标签过滤掉，避免 npm install pkg@beta 解析 404
-    const storedTags = pkg.dist_tags ? ((safeJson(pkg.dist_tags) as Record<string, string>) ?? {}) : {};
+    const storedTags = pkg.dist_tags ? safeJson<Record<string, string>>(pkg.dist_tags, {}) : {};
     const activeTags = Object.fromEntries(Object.entries(storedTags).filter(([, v]) => v in versions));
     return {
       ...pickNpmMetadata(latestMeta),
@@ -826,13 +830,5 @@ export class PackagesService {
         };
       }),
     };
-  }
-}
-
-function safeJson(raw: string): unknown {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
   }
 }

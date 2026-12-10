@@ -28,7 +28,7 @@ export interface MissingRow {
   last_seen_at: string;
   status: string;
   resolved_version_id: string | null;
-  source: 'ci' | 'registry' | 'import';
+  source: 'ci' | 'registry';
   requester_ip: string | null;
   user_agent: string | null;
   auth_present: number;
@@ -67,11 +67,10 @@ export class MissingService {
       projectId?: string;
       ecosystem: Ecosystem;
       dependencies: { name: string; versionSpec?: string }[];
-      source?: MissingRow['source'];
     },
   ): { created: number; updated: number; skipped: number; items: MissingRow[] } {
     const projectId = (input.projectId || 'unknown').slice(0, 128);
-    const source = input.source ?? 'ci';
+    const source = 'ci'; // 显式上报固定 source=ci（原 input.source 无调用方传入）
     let created = 0;
     let updated = 0;
     let skipped = 0;
@@ -223,7 +222,7 @@ export class MissingService {
     },
   ): Promise<{ missing: MissingRow; versionId: string }> {
     const record = this.getById(id);
-    if (!['open', 'supplementing'].includes(record.status)) {
+    if (record.status !== 'open') {
       throw new ApiError('MISSING_STATE_INVALID', { status: record.status });
     }
 

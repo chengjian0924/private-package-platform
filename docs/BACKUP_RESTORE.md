@@ -10,6 +10,7 @@
 | 备份范围 | `platform.db`、`objects/`、`meta/`、`batches/` |
 | 不备份 | `quarantine/`（含恶意样本，避免扩散至备份系统）、`tmp/` |
 | 建议 RPO | 每日 1 次 ≤ 24 小时；可提升到每 6 小时 |
+| 磁盘保护 | 机制 B 双上限：`RETAIN_DAYS=14` 天 + `RETAIN_MAX=30` 份封顶（0=不限）；机制 A 默认只增不删，可选宽限回收（env `BACKUP_GC_DAYS` 基线，字典 `backup.gcDays` 可运行时覆盖） |
 | 建议 RTO | 单机恢复 ≤ 1 小时（含校验与验证） |
 
 > 禁止直接 `cp platform.db`：WAL 模式下会拷贝到未合并的事务状态，恢复后可能丢数据或直接损坏。
@@ -58,7 +59,7 @@ sudo ./deploy/backup-control.sh disable    # 一键停用：移除 cron（不动
 
 `enable` 会立即执行一次备份做验证；失败时脚本记录异常但**不阻断 enable 返回**（cron 已装好，后续可自动重试）。运行日志记录到 `YJ_LOG`（默认 `/var/log/yuanjian-backup.log`）。
 
-**可覆盖的环境变量**（非默认部署或演练用）：`YJ_IMAGE`、`YJ_DATA_VOLUME`、`YJ_DATA_DIR`、`YJ_BACKUP_ROOT`、`YJ_CONTROL_DIR`、`YJ_LOG`、`YJ_CRON_EXPR`、`YJ_RETAIN_DAYS`、`YJ_LOCK_TTL`、`YJ_DICT_KEY`、`YJ_CRON_OUTPUT`。
+**可覆盖的环境变量**（非默认部署或演练用）：`YJ_IMAGE`、`YJ_DATA_VOLUME`、`YJ_DATA_DIR`、`YJ_BACKUP_ROOT`、`YJ_CONTROL_DIR`、`YJ_LOG`、`YJ_CRON_EXPR`、`YJ_RETAIN_DAYS`、`YJ_RETAIN_MAX`、`YJ_LOCK_TTL`、`YJ_DICT_KEY`、`YJ_CRON_OUTPUT`。
 
 ### 2.2 字典总闸：两套备份统一开关
 
@@ -70,6 +71,15 @@ sudo ./deploy/backup-control.sh disable    # 一键停用：移除 cron（不动
 
 这样，控制台「字典管理 → 包文件备份 → 启用包文件备份」一个开关，即可同时停/启两套备份。
 
+### 2.3 机制 A 的磁盘增长控制：宽限期回收（BACKUP_GC_DAYS）
+
+机制 A 的备份目录默认**只增不删**：源对象被平台硬删除（保留期到期未恢复）后，副本仍永久留在 `BACKUP_DIR`，数据量随历史累计增长。若需要控制其体积，设环境变量 `BACKUP_GC_DAYS`（默认 `0`=关闭，保持"只增不删"承诺；建议值 90，取值 0–3650）；也可在控制台「字典管理 → 包文件备份 → 备份副本宽限回收（天）」（`backup.gcDays`）运行时覆盖，字典值优先于环境变量基线，保存后下一轮即生效、无需重启：
+
+- 每轮备份末尾附带一次回收，只删除同时满足两个条件的副本：**已不被任何版本引用**（对象子树）或**源隔离区文件已消失**（quarantine 镜像子树），且**在备份目录停留超过宽限期**（按文件 mtime 判断，刚落盘/时钟异常的历史副本保守保留）；
+- 仍被引用的对象副本无论多久都不删；`backup.enabled=false` 时回收随备份一并停止；
+- 回收写审计 `backup.objects.gc`（仅删除了东西才落一条），本轮删除数与释放字节在 `BackupSweepResult.gcRemoved/gcBytes` 返回；
+- `backup.gcDays` 已登记进字典：环境变量 `BACKUP_GC_DAYS` 只是基线，控制台「字典管理」保存的字典值优先，「恢复默认」即回落到基线。机制 B 的 `RETAIN_DAYS`/`RETAIN_MAX` 仍只走脚本环境变量、**不进字典**——`backup.sh` 是应用外的 cron 脚本，读不到应用字典，硬做联动只会增加耦合与失败面。
+
 ## 3. 通过字典管理关闭备份
 
 ### 3.1 所需字典项与取值含义
@@ -80,8 +90,10 @@ sudo ./deploy/backup-control.sh disable    # 一键停用：移除 cron（不动
 | --- | --- | --- | --- |
 | `backup.enabled` | boolean，`true`/`false` | 备份**总开关**。`false`=关闭备份；`true`=开启 | 机制 A 立即生效；机制 B 下一次 `run` 起跳过 |
 | `backup.intervalMinutes` | int，`1`~`10080` | 机制 A 的增量备份间隔（分钟），默认 60 | **仅机制 A**；不影响机制 B 的 cron 频率 |
+| `backup.gcDays` | int，`0`~`3650`，默认 0 | 机制 A 副本宽限回收天数：0=只增不删；>0 回收「已不被引用且超期」的副本 | **仅机制 A**；机制 B 的上限是脚本参数，不在字典 |
 
 > `backup.intervalMinutes` 越界（0 或 >10080）会被整体拒绝且不落库；关闭备份用 `backup.enabled=false`，不要把间隔填 0。
+> `backup.gcDays` 保持 0 时宽限回收完全关闭（默认，兑现"只增不删"）；仅在备份目录有容量压力时调大，仍被引用的副本任何天数都不会被回收。
 
 关闭示例（控制台操作等价于）：
 
@@ -120,6 +132,9 @@ DATA_DIR=/opt/yuanjian/data/prod BACKUP_ROOT=/opt/yuanjian/backups ./scripts/bac
 
 # 按保留期清理旧归档（默认不删除任何文件）
 DATA_DIR=/opt/yuanjian/data/prod BACKUP_ROOT=/opt/yuanjian/backups RETAIN_DAYS=14 ./scripts/backup.sh --prune
+
+# 双上限示例：14 天窗口 + 最多 30 份（防调度提频/手工批量当天堆爆磁盘）
+RETAIN_DAYS=14 RETAIN_MAX=30 DATA_DIR=... BACKUP_ROOT=... ./scripts/backup.sh --prune
 ```
 
 输出物：
@@ -137,6 +152,7 @@ backups/
 1. `sqlite3 <db> ".backup"` 生成一致性快照。
 2. 对快照执行 `PRAGMA integrity_check`，非 `ok` 立即失败（退出码 3），不产出半成品归档。
 3. 用 `cp -a` 复制对象与元数据（原 rsync 方案已废弃：镜像基于 bookworm-slim 未装 rsync，会让备份在容器内静默失败）；清单落盘后再打包并生成校验和。
+4. 带 `--prune` 时两级清理：先删超过 `RETAIN_DAYS`（默认 14 天）的归档对，再按 `RETAIN_MAX`（默认 30，0=不限）保留最新 N 份、删最旧——文件名含秒级时间戳，字典序即时间序。mtime 清理够不到当天新归档，份数封顶正是补这个洞。
 
 ## 5. 定时任务
 
@@ -156,6 +172,7 @@ sudo /opt/yuanjian/deploy/backup-control.sh enable
 要求：
 
 - 备份目录与数据目录分盘或分机，避免同时损坏。
+- 归档每份都是全量，磁盘占用 ≈ 份数 × 数据体量：提频（如每 6 小时）时务必同步评估 `RETAIN_DAYS`/`RETAIN_MAX`，二者任一先到即清理。
 - 备份目录权限 0700，仅运维账号可读（一键脚本已按 `10001:10001` 授权）。
 - 若纳入等保，需将每日归档转储至只读存储或备份服务器，保留 ≥180 天。
 - 监控 `backup.sh` 退出码与最近归档时间，超过 26 小时无新归档应告警。曾实测发现旧脚本因镜像缺 `rsync` 每天静默失败、零归档却无人察觉，务必配成功哨兵：

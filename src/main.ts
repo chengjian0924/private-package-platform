@@ -48,7 +48,7 @@ async function bootstrap(): Promise<void> {
   if (cfg.role === 'pypi' && !process.env.PYPI_BASE_URL) {
     logger.warn('PROCESS_ROLE=pypi 但未设置 PYPI_BASE_URL，索引展示地址将回落 PUBLIC_BASE_URL', 'Bootstrap');
   }
-  logger.log('登录方式：本地账号密码（首次部署使用 BOOTSTRAP_ADMIN_USERNAME/PASSWORD 建号后必须改密）', 'Bootstrap');
+  logger.log('登录方式：本地账号密码（首启以 BOOTSTRAP_ADMIN_USERNAME + INITIAL_PASSWORD_ADMIN 建号后必须改密；生产首启必须显式设置 INITIAL_PASSWORD_ADMIN）', 'Bootstrap');
   // 逐基址告警：只对真正被豁免成明文 HTTP 的入口提示，https 入口不再被连带恐吓
   if (cfg.envName === 'production') {
     for (const [label, base, target] of [

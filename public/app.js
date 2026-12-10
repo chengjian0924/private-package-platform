@@ -39,14 +39,8 @@
     return document.getElementById(id);
   }
 
-  function esc(value) {
-    return String(value == null ? '' : value)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  // 转义单实现收敛到 public/ui-util.js（本脚本在 index.html 中位于其后加载）
+  var esc = globalThis.YJUI.escapeHtml;
 
   function fmtTime(value) {
     if (!value) return '-';
@@ -273,21 +267,35 @@
     el.setAttribute('aria-busy', on ? 'true' : 'false');
   }
 
+  /** 错误空态块：表格版与列表版共用同一份标记，重试按钮统一用 data-table-retry 定位 */
+  function errorEmptyHtml() {
+    return (
+      '<div class="empty is-error">加载失败，请稍后重试。' +
+      '<button type="button" class="btn small empty-action" data-table-retry>重新加载</button></div>'
+    );
+  }
+
+  function bindTableRetry(root, retry) {
+    if (typeof retry !== 'function') return;
+    var btn = root.querySelector('[data-table-retry]');
+    if (btn) btn.addEventListener('click', function () { retry(); });
+  }
+
   /**
    * 表格请求失败：把骨架行替换成明确的错误空态并附重试按钮。
    * 只改展示，不改变任何请求参数或数据结构；retry 由调用方传入原有的加载函数。
    */
   function showTableError(tbody, cols, retry) {
     if (!tbody) return;
-    tbody.innerHTML =
-      '<tr><td colspan="' + cols + '">' +
-      '<div class="empty is-error">加载失败，请稍后重试。' +
-      (typeof retry === 'function'
-        ? '<button type="button" class="btn small empty-action" data-table-retry>重新加载</button>'
-        : '') +
-      '</div></td></tr>';
-    var btn = tbody.querySelector('[data-table-retry]');
-    if (btn) btn.addEventListener('click', function () { retry(); });
+    tbody.innerHTML = '<tr><td colspan="' + cols + '">' + errorEmptyHtml() + '</td></tr>';
+    bindTableRetry(tbody, retry);
+  }
+
+  /** 列表容器（非表格）的错误空态：标记与重试行为同 showTableError，消除逐处手写副本 */
+  function showListError(container, retry) {
+    if (!container) return;
+    container.innerHTML = errorEmptyHtml();
+    bindTableRetry(container, retry);
   }
 
   /** 设置提交按钮的加载态：同时打 disabled 与视觉 class，避免只禁用却无反馈 */
@@ -315,6 +323,39 @@
     }
     pager.update({ total: total, page: page, pageSize: pageSize });
     return items;
+  }
+
+  /**
+   * 服务端分页表格的统一骨架（阶段4前端去重）：筛选参数拼装 → 骨架/loading →
+   * 请求 → 页码越界回正 → 行渲染 → 空态切换 →（可选）渲染后绑定 → 错误空态 → 收尾。
+   * 三个列表视图共享同一行为；cfg.reload 由调用方传入，供越界重载与错误重试使用。
+   */
+  function loadPagedTable(cfg) {
+    var pager = pagers[cfg.pagerKey];
+    var params = new URLSearchParams({ page: String(pager.getPage()), pageSize: String(pager.getPageSize()) });
+    if (cfg.buildParams) cfg.buildParams(params);
+    if (cfg.before) cfg.before();
+    var table = $(cfg.tableId);
+    var tbody = table.querySelector('tbody');
+    tbody.innerHTML = Pagination.skeleton(6, cfg.cols);
+    pager.setLoading(true);
+    setLoading(table, true);
+    api(cfg.url + '?' + params.toString())
+      .then(function (data) {
+        var items = applyPaged(pager, data, cfg.reload);
+        if (!items) return;
+        tbody.innerHTML = items.map(cfg.renderRow).join('');
+        $(cfg.emptyId).classList.toggle('hidden', items.length > 0);
+        if (cfg.afterRender) cfg.afterRender(tbody);
+      })
+      .catch(function (err) {
+        showTableError(tbody, cfg.cols, cfg.reload);
+        reportError(err);
+      })
+      .finally(function () {
+        pager.setLoading(false);
+        setLoading(table, false);
+      });
   }
 
   /** 本地分页切片：从 pageCache 中按 pager 当前页取数据 */
@@ -836,6 +877,18 @@
       });
   }
 
+  // 视图名 → 数据加载函数（阶段4前端解耦）：新增视图只需登记 VIEW_META 与此表，函数声明提升保证后文定义可用
+  var VIEW_LOADERS = {
+    manual: loadManualContent,
+    packages: loadPackages,
+    missing: loadMissing,
+    security: loadSecurity,
+    audit: loadAudit,
+    tokens: loadTokens,
+    users: loadUsers,
+    dictionary: loadDictionary,
+  };
+
   function switchView(name) {
     if (!VIEW_META[name]) name = 'packages';
     // 越权/开关关闭的视图不允许通过 hash 或脚本直接进入
@@ -876,14 +929,8 @@
     });
     $('view-title').textContent = VIEW_META[name][0];
     document.title = VIEW_META[name][0] + ' · 源鉴';
-    if (name === 'manual') loadManualContent();
-    if (name === 'packages') loadPackages();
-    if (name === 'missing') loadMissing();
-    if (name === 'security') loadSecurity();
-    if (name === 'audit') loadAudit();
-    if (name === 'tokens') loadTokens();
-    if (name === 'users') loadUsers();
-    if (name === 'dictionary') loadDictionary();
+    var loader = VIEW_LOADERS[name];
+    if (loader) loader();
     // 进入受扫描开关影响的视图时强制拉一次能力位：避免用户刚打开页面就切换，
     // 而 60s 轮询尚未触发时看到已过期的步骤条、校验卡或版本表「安全」列
     if (name === 'import' || name === 'security' || name === 'packages') {
@@ -1508,10 +1555,7 @@
       })
       .catch(function (err) {
         state.pkgReopen = null;
-        list.innerHTML =
-          '<div class="empty is-error">加载失败，请稍后重试。' +
-          '<button type="button" class="btn small empty-action" id="pkg-retry">重新加载</button></div>';
-        $('pkg-retry').addEventListener('click', loadPackages);
+        showListError(list, loadPackages);
         reportError(err);
       })
       .finally(function () {
@@ -1812,59 +1856,51 @@
 
   // ---------- 缺失依赖 ----------
 
+  var MISSING_SOURCE_LABEL = { registry: '自动上报', ci: '项目上报' };
+  var MISSING_SOURCE_PILL = { registry: 'info', ci: '' };
+
   function loadMissing() {
-    var pager = pagers.missing;
-    var params = new URLSearchParams({ page: String(pager.getPage()), pageSize: String(pager.getPageSize()) });
-    if ($('missing-status').value) params.set('status', $('missing-status').value);
-    if ($('missing-ecosystem').value) params.set('ecosystem', $('missing-ecosystem').value);
-    if ($('missing-source') && $('missing-source').value) params.set('source', $('missing-source').value);
-    var tbody = $('missing-table').querySelector('tbody');
-    tbody.innerHTML = Pagination.skeleton(6, 8);
-    pager.setLoading(true);
-    setLoading($('missing-table'), true);
-    api('/api/v1/missing-dependencies?' + params.toString())
-      .then(function (data) {
-        var items = applyPaged(pager, data, loadMissing);
-        if (!items) return;
-        tbody.innerHTML = items
-          .map(function (m) {
-            var open = m.status === 'open';
-            var canSupplement = hasPerm('missing:supplement');
-            var sourceMap = { registry: '自动上报', ci: '项目上报', import: '批量导入' };
-            var sourcePill = { registry: 'info', ci: '', import: 'warn' };
-            var origin = m.source === 'registry'
-              ? (m.requester_ip ? esc(m.requester_ip) : '自动探针')
-              : esc(m.project_id || '-');
-            return (
-              '<tr><td class="mono">' + esc(m.normalized_name) + '</td><td>' + esc(m.ecosystem) +
-              '</td><td class="mono">' + esc(m.version_spec) + '</td><td><span class="pill ' +
-              (sourcePill[m.source] || '') + '">' + (sourceMap[m.source] || esc(m.source || 'ci')) +
-              '</span></td><td>' + origin +
-              '</td><td>' + m.hits + '</td><td>' +
-              (open ? '<span class="pill err">待补充</span>' : '<span class="pill ok">已解决</span>') +
-              '</td><td>' + (open && canSupplement
-                ? '<button class="btn primary small" data-id="' + esc(m.id) + '" data-name="' + esc(m.normalized_name) +
-                  '" data-eco="' + esc(m.ecosystem) + '">补充此包</button>'
-                : '<span class="muted small">' + fmtTime(m.last_seen_at) + '</span>') +
-              '</td></tr>'
-            );
-          })
-          .join('');
-        $('missing-empty').classList.toggle('hidden', items.length > 0);
+    loadPagedTable({
+      pagerKey: 'missing',
+      tableId: 'missing-table',
+      emptyId: 'missing-empty',
+      cols: 8,
+      url: '/api/v1/missing-dependencies',
+      reload: loadMissing,
+      buildParams: function (params) {
+        if ($('missing-status').value) params.set('status', $('missing-status').value);
+        if ($('missing-ecosystem').value) params.set('ecosystem', $('missing-ecosystem').value);
+        if ($('missing-source') && $('missing-source').value) params.set('source', $('missing-source').value);
+      },
+      renderRow: function (m) {
+        var open = m.status === 'open';
+        var canSupplement = hasPerm('missing:supplement');
+        var origin = m.source === 'registry'
+          ? (m.requester_ip ? esc(m.requester_ip) : '自动探针')
+          : esc(m.project_id || '-');
+        return (
+          '<tr><td class="mono">' + esc(m.normalized_name) + '</td><td>' + esc(m.ecosystem) +
+          '</td><td class="mono">' + esc(m.version_spec) + '</td><td><span class="pill ' +
+          (MISSING_SOURCE_PILL[m.source] || '') + '">' + (MISSING_SOURCE_LABEL[m.source] || esc(m.source || 'ci')) +
+          '</span></td><td>' + origin +
+          '</td><td>' + m.hits + '</td><td>' +
+          (open ? '<span class="pill err">待补充</span>' : '<span class="pill ok">已解决</span>') +
+          '</td><td>' + (open && canSupplement
+            ? '<button class="btn primary small" data-id="' + esc(m.id) + '" data-name="' + esc(m.normalized_name) +
+              '" data-eco="' + esc(m.ecosystem) + '">补充此包</button>'
+            : '<span class="muted small">' + fmtTime(m.last_seen_at) + '</span>') +
+          '</td></tr>'
+        );
+      },
+      afterRender: function (tbody) {
         tbody.querySelectorAll('button[data-id]').forEach(function (btn) {
           btn.addEventListener('click', function () {
             openSupplement(btn.getAttribute('data-id'), btn.getAttribute('data-name'), btn.getAttribute('data-eco'));
           });
         });
-      })
-      .catch(function (err) {
-        showTableError(tbody, 8, loadMissing);
-        reportError(err);
-      })
-      .finally(function () {
-        pager.setLoading(false);
-        setLoading($('missing-table'), false);
-      });
+
+      },
+    });
   }
 
   function openSupplement(id, name, ecosystem) {
@@ -2003,6 +2039,10 @@
    * 漏洞库同步卡片的「库状态」区块：两块统计磁贴（导入时间 / 生态覆盖）+ 严重级别条形图。
    * 排查「为什么这个包从不命中漏洞」时，能直接看出库里有哪些档位、占比多少。
    */
+  // class 名只认白名单：库里出现 CRITICAL / Moderate 之类写法时归一到已知档位，
+  // 未识别的走中性色，避免拼出无效类名导致条形无色
+  var ADV_SEV_CLASS = { critical: 'critical', high: 'high', medium: 'medium', moderate: 'medium', low: 'low' };
+
   function renderAdvisoryStatus(data) {
     var eco = data.advisoriesByEcosystem || {};
     var sev = data.advisoriesBySeverity || {};
@@ -2038,14 +2078,11 @@
       return;
     }
     var max = keys.reduce(function (m, k) { return Math.max(m, Number(sev[k]) || 0); }, 0) || 1;
-    // class 名只认白名单：库里出现 CRITICAL / Moderate 之类写法时归一到已知档位，
-    // 未识别的走中性色，避免拼出无效类名导致条形无色
-    var SEV_CLASS = { critical: 'critical', high: 'high', medium: 'medium', moderate: 'medium', low: 'low' };
     sevEl.innerHTML = keys
       .map(function (k) {
         var n = Number(sev[k]) || 0;
         var pct = Math.max(3, Math.round((n / max) * 100));
-        var cls = SEV_CLASS[String(k).toLowerCase()] || 'other';
+        var cls = ADV_SEV_CLASS[String(k).toLowerCase()] || 'other';
         return (
           '<div class="sec-sev-row">' +
           '<span class="sec-sev-name">' + esc(k) + '</span>' +
@@ -2058,48 +2095,38 @@
   }
 
   function loadSecurityScans() {
-    var pager = pagers.sec;
-    var params = new URLSearchParams({ page: String(pager.getPage()), pageSize: String(pager.getPageSize()) });
-    var name = $('sec-name').value.trim();
-    if (name) params.set('name', name);
-    if ($('sec-ecosystem').value) params.set('ecosystem', $('sec-ecosystem').value);
-    if ($('sec-disposition').value) params.set('disposition', $('sec-disposition').value);
-
-    var tbody = $('sec-table').querySelector('tbody');
-    tbody.innerHTML = Pagination.skeleton(6, 9);
-    pager.setLoading(true);
-    setLoading($('sec-table'), true);
-    api('/api/v1/security/scans?' + params.toString())
-      .then(function (data) {
-        var items = applyPaged(pager, data, loadSecurityScans);
-        if (!items) return;
-        tbody.innerHTML = items
-          .map(function (s) {
-            return (
-              '<tr><td class="small nowrap">' + fmtTime(s.createdAt) + '</td><td class="mono">' +
-              esc(s.name) + '@' + esc(s.version) + '</td><td>' + esc(s.ecosystem) + '</td><td>' +
-              metaPill(SEVERITY_META, s.verdict) + '</td><td>' + metaPill(DISPOSITION_META, s.disposition) +
-              '</td><td>' + s.riskScore + '</td><td>' + metaPill(SIGNATURE_META, s.signatureStatus) +
-              '</td><td class="small">' + esc(TRIGGER_META[s.trigger] || s.trigger) +
-              '</td><td><button class="btn ghost small" data-scan="' + esc(s.id) + '">详情</button></td></tr>'
-            );
-          })
-          .join('');
-        $('sec-empty').classList.toggle('hidden', items.length > 0);
+    loadPagedTable({
+      pagerKey: 'sec',
+      tableId: 'sec-table',
+      emptyId: 'sec-empty',
+      cols: 9,
+      url: '/api/v1/security/scans',
+      reload: loadSecurityScans,
+      buildParams: function (params) {
+        var name = $('sec-name').value.trim();
+        if (name) params.set('name', name);
+        if ($('sec-ecosystem').value) params.set('ecosystem', $('sec-ecosystem').value);
+        if ($('sec-disposition').value) params.set('disposition', $('sec-disposition').value);
+      },
+      renderRow: function (s) {
+        return (
+          '<tr><td class="small nowrap">' + fmtTime(s.createdAt) + '</td><td class="mono">' +
+          esc(s.name) + '@' + esc(s.version) + '</td><td>' + esc(s.ecosystem) + '</td><td>' +
+          metaPill(SEVERITY_META, s.verdict) + '</td><td>' + metaPill(DISPOSITION_META, s.disposition) +
+          '</td><td>' + s.riskScore + '</td><td>' + metaPill(SIGNATURE_META, s.signatureStatus) +
+          '</td><td class="small">' + esc(TRIGGER_META[s.trigger] || s.trigger) +
+          '</td><td><button class="btn ghost small" data-scan="' + esc(s.id) + '">详情</button></td></tr>'
+        );
+      },
+      afterRender: function (tbody) {
         tbody.querySelectorAll('button[data-scan]').forEach(function (btn) {
           btn.addEventListener('click', function () {
             openScanDetail(btn.getAttribute('data-scan'));
           });
         });
-      })
-      .catch(function (err) {
-        showTableError(tbody, 9, loadSecurityScans);
-        reportError(err);
-      })
-      .finally(function () {
-        pager.setLoading(false);
-        setLoading($('sec-table'), false);
-      });
+
+      },
+    });
   }
 
   /** 隔离区：后端全量返回，前端本地分页 */
@@ -2377,53 +2404,44 @@
   // ---------- 审计日志 ----------
 
   function loadAudit() {
-    var pager = pagers.audit;
-    var params = new URLSearchParams({ page: String(pager.getPage()), pageSize: String(pager.getPageSize()) });
-    var action = $('audit-action').value.trim();
-    var tokenName = $('audit-token').value.trim();
-    if (action) params.set('action', action);
-    if (tokenName) params.set('tokenName', tokenName);
-    if ($('audit-result').value) params.set('result', $('audit-result').value);
-    // CSV 导出与当前筛选一致，条数取当前每页条数与 100 的较大值，保证全量导出不打折
-    $('audit-export').href = '/api/v1/audit-logs?format=csv&pageSize=' + Math.max(100, pager.getPageSize()) +
-      (action ? '&action=' + encodeURIComponent(action) : '') +
-      (tokenName ? '&tokenName=' + encodeURIComponent(tokenName) : '') +
-      ($('audit-result').value ? '&result=' + $('audit-result').value : '');
-
-    var tbody = $('audit-table').querySelector('tbody');
-    tbody.innerHTML = Pagination.skeleton(6, 7);
-    pager.setLoading(true);
-    setLoading($('audit-table'), true);
-    api('/api/v1/audit-logs?' + params.toString())
-      .then(function (data) {
-        var items = applyPaged(pager, data, loadAudit);
-        if (!items) return;
-        tbody.innerHTML = items
-          .map(function (log) {
-            return (
-              '<tr><td class="small nowrap">' + fmtTime(log.created_at) +
-              // 操作人存的是内部 UUID，截断展示到前 8 位并保留 title 全值，避免折行拉高行高
-              '</td><td class="mono" title="' + esc(log.actor_id || '') + '">' + esc(String(log.actor_id || '-').slice(0, 8)) +
-              '</td><td class="small">' + (log.actor_token_name ? esc(log.actor_token_name) : '<span class="muted">-</span>') +
-              '</td><td class="mono">' + esc(log.action) +
-              '</td><td class="small nowrap" title="' + esc((log.resource_type || '') + (log.resource_id ? ' / ' + log.resource_id : '')) + '">' +
-              esc(log.resource_type || '-') +
-              (log.resource_id ? ' / ' + esc(String(log.resource_id).slice(0, 8)) : '') + '</td><td>' +
-              (log.result === 'success' ? '<span class="log-level ok">success</span>' : '<span class="log-level err">' + esc(log.result) + '</span>') +
-              '</td><td class="mono small nowrap">' + esc(String(log.trace_id || '').slice(0, 16)) + '</td></tr>'
-            );
-          })
-          .join('');
-        $('audit-empty').classList.toggle('hidden', items.length > 0);
-      })
-      .catch(function (err) {
-        showTableError(tbody, 7, loadAudit);
-        reportError(err);
-      })
-      .finally(function () {
-        pager.setLoading(false);
-        setLoading($('audit-table'), false);
-      });
+    loadPagedTable({
+      pagerKey: 'audit',
+      tableId: 'audit-table',
+      emptyId: 'audit-empty',
+      cols: 7,
+      url: '/api/v1/audit-logs',
+      reload: loadAudit,
+      buildParams: function (params) {
+        var action = $('audit-action').value.trim();
+        var tokenName = $('audit-token').value.trim();
+        if (action) params.set('action', action);
+        if (tokenName) params.set('tokenName', tokenName);
+        if ($('audit-result').value) params.set('result', $('audit-result').value);
+      },
+      before: function () {
+        var action = $('audit-action').value.trim();
+        var tokenName = $('audit-token').value.trim();
+        // CSV 导出与当前筛选一致，条数取当前每页条数与 100 的较大值，保证全量导出不打折
+        $('audit-export').href = '/api/v1/audit-logs?format=csv&pageSize=' + Math.max(100, pagers.audit.getPageSize()) +
+          (action ? '&action=' + encodeURIComponent(action) : '') +
+          (tokenName ? '&tokenName=' + encodeURIComponent(tokenName) : '') +
+          ($('audit-result').value ? '&result=' + $('audit-result').value : '');
+      },
+      renderRow: function (log) {
+        return (
+          '<tr><td class="small nowrap">' + fmtTime(log.created_at) +
+          // 操作人存的是内部 UUID，截断展示到前 8 位并保留 title 全值，避免折行拉高行高
+          '</td><td class="mono" title="' + esc(log.actor_id || '') + '">' + esc(String(log.actor_id || '-').slice(0, 8)) +
+          '</td><td class="small">' + (log.actor_token_name ? esc(log.actor_token_name) : '<span class="muted">-</span>') +
+          '</td><td class="mono">' + esc(log.action) +
+          '</td><td class="small nowrap" title="' + esc((log.resource_type || '') + (log.resource_id ? ' / ' + log.resource_id : '')) + '">' +
+          esc(log.resource_type || '-') +
+          (log.resource_id ? ' / ' + esc(String(log.resource_id).slice(0, 8)) : '') + '</td><td>' +
+          (log.result === 'success' ? '<span class="log-level ok">success</span>' : '<span class="log-level err">' + esc(log.result) + '</span>') +
+          '</td><td class="mono small nowrap">' + esc(String(log.trace_id || '').slice(0, 16)) + '</td></tr>'
+        );
+      },
+    });
   }
 
   // ---------- 访问令牌 ----------
@@ -2533,6 +2551,8 @@
     }
   }
 
+  var TOKEN_REVOKE_REASON_SHORT = { manual: '手动', bulk_revoke: '批量', admin_revoke: '管理员', expired: '过期' };
+
   function renderTokensPage(items) {
     var tbody = $('token-body');
     var showOwner = tokenScope() === 'all';
@@ -2541,7 +2561,7 @@
       .map(function (t) {
         var revoked = !!t.revoked_at;
         // 吊销原因直接显示：运维排查时，「手动吊销」和「批量清理」对应完全不同的处理路径
-        var reasonShort = { manual: '手动', bulk_revoke: '批量', admin_revoke: '管理员', expired: '过期' }[t.revoke_reason] || '';
+        var reasonShort = TOKEN_REVOKE_REASON_SHORT[t.revoke_reason] || '';
         // 归属账号：机器账号带 CI 标签，禁用账号标出来，避免管理员误判「令牌还有效」
         var owner = showOwner
           ? '<td class="small">' + esc(t.username) +
@@ -3123,7 +3143,10 @@
               '环境基线：' +
               esc(dictNumText(dictShownNumber(it, it.defaultValue))) +
               (it.unit ? ' ' + esc(it.unit) : '') +
-              (it.updatedAt ? ' · 更新于 ' + fmtTime(it.updatedAt) : '');
+              (it.updatedAt ? ' · 更新于 ' + fmtTime(it.updatedAt) : '') +
+              (it.overridden
+                ? ' · <a href="#" class="link" data-dict-reset="' + esc(it.key) + '" title="删除覆盖，回到环境基线值">恢复默认</a>'
+                : '');
             return (
               '<div class="dict-row-label">' + esc(it.label) + '</div>' +
               '<div>' + control + '</div>' +
@@ -3309,10 +3332,7 @@
     });
   }
 
-  function bindEvents() {
-    // 先固定内置手册基准，后续的服务端覆盖与「恢复默认」都以此为参照
-    captureManualDefaults();
-
+  function mountPagers() {
     // 挂载各视图分页组件：服务端分页的 onChange 重发请求，本地分页的 onChange 重切缓存
     pagers.pkg = Pagination.mount({ el: 'pkg-pager', view: 'packages', key: 'pkg', onChange: loadPackages });
     pagers.missing = Pagination.mount({ el: 'missing-pager', view: 'missing', key: 'mis', onChange: loadMissing });
@@ -3343,7 +3363,9 @@
         renderUsersPage(pageSlice('user'));
       },
     });
+  }
 
+  function bindShellChrome() {
     $('login-form').addEventListener('submit', submitLogin);
     initSidebar();
     $('view-refresh').addEventListener('click', refreshCurrentView);
@@ -3415,7 +3437,9 @@
       var target = $(link.getAttribute('data-scroll'));
       if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
+  }
 
+  function bindPackagesView() {
     // 分组卡片用事件委托，展开/收起/删除/恢复都不需要重新绑定
     $('pkg-list').addEventListener('click', function (e) {
       var del = e.target.closest('.btn-version-delete');
@@ -3449,9 +3473,6 @@
       pagers.pkg.reset();
       loadPackages();
     });
-    $('scan-modal-close').addEventListener('click', function () {
-      $('scan-modal').classList.add('hidden');
-    });
 
     bindFileDrop('auto-drop', 'auto-files', true, function (files) {
       state.autoFiles = files;
@@ -3467,6 +3488,9 @@
     $('commit-btn').addEventListener('click', runCommit);
 
     $('missing-refresh').addEventListener('click', loadMissing);
+  }
+
+  function bindMissingView() {
     $('missing-status').addEventListener('change', function () {
       pagers.missing.reset();
       loadMissing();
@@ -3488,7 +3512,9 @@
       if (e.target === $('modal')) $('modal').classList.add('hidden');
     });
     $('supplement-form').addEventListener('submit', submitSupplement);
+  }
 
+  function bindAuditView() {
     $('audit-refresh').addEventListener('click', loadAudit);
     bindSearch('audit-action', function () {
       pagers.audit.reset();
@@ -3502,7 +3528,9 @@
       pagers.audit.reset();
       loadAudit();
     });
+  }
 
+  function bindTokensView() {
     $('token-create').addEventListener('click', createToken);
     $('token-name').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') createToken();
@@ -3523,13 +3551,42 @@
       pagers.token.reset();
       renderTokenList();
     });
+  }
 
+  /** 恢复默认：删除单项或全部覆盖行，回到 env 基线并重渲染（服务端为权威值） */
+  function resetDictionaryKey(key, btn) {
+    var label = key ? (dictMeta[key] || {}).label || key : '全部项';
+    if (dictDirty && !confirm('恢复「' + label + '」为默认会放弃页面上未保存的修改，并回到环境基线值。继续？')) return;
+    setButtonLoading(btn, true);
+    api('/api/v1/dictionary' + (key ? '/' + encodeURIComponent(key) : ''), { method: 'DELETE' })
+      .then(function (data) {
+        renderDictionaryGroups((data && data.groups) || []);
+        setDictDirty(false);
+        showToast('已将「' + label + '」恢复为环境基线，全部服务进程同步生效', 'ok');
+      })
+      .catch(reportError)
+      .finally(function () {
+        setButtonLoading(btn, false);
+      });
+  }
+
+  function bindDictionaryView() {
     // 字典管理：表单控件由事件委托统一标记脏态，保存/重载走顶部按钮
     $('dict-groups').addEventListener('change', function () { setDictDirty(true); });
     $('dict-groups').addEventListener('input', function () { setDictDirty(true); });
     $('dict-save').addEventListener('click', saveDictionary);
     $('dict-reload').addEventListener('click', function () { loadDictionary(); });
+    // 恢复默认：行内链接走事件委托（重渲染后不丢绑定），顶部按钮整批清空
+    $('dict-groups').addEventListener('click', function (ev) {
+      var link = ev.target && ev.target.closest ? ev.target.closest('[data-dict-reset]') : null;
+      if (!link) return;
+      ev.preventDefault();
+      resetDictionaryKey(link.getAttribute('data-dict-reset'), link);
+    });
+    $('dict-reset-all').addEventListener('click', function () { resetDictionaryKey(null, this); });
+  }
 
+  function bindUsersView() {
     // 打开新建账号弹窗：清掉上次的批量结果与已选文件，避免残留干扰
     $('user-create-open').addEventListener('click', function () {
       var result = $('batch-user-result');
@@ -3582,7 +3639,9 @@
       picker.classList.toggle('has-file', Boolean(file));
       picker.querySelector('.file-picker-text').textContent = file ? file.name : '未选择文件';
     });
+  }
 
+  function bindSecurityView() {
     $('sec-refresh').addEventListener('click', loadSecurityScans);
     bindSearch('sec-name', function () {
       pagers.sec.reset();
@@ -3620,7 +3679,9 @@
     $('scan-modal').addEventListener('click', function (e) {
       if (e.target === $('scan-modal')) $('scan-modal').classList.add('hidden');
     });
+  }
 
+  function bindManualAndConfirm() {
     // 用户手册编辑：入口与保存按钮由 applyManualVisibility 按角色显隐
     $('manual-edit-toggle').addEventListener('click', function () {
       setManualEditMode(!manualState.editMode);
@@ -3656,7 +3717,9 @@
     $('confirm-modal').addEventListener('click', function (e) {
       if (e.target === $('confirm-modal')) settleConfirm(false);
     });
+  }
 
+  function bindGlobalListeners() {
     // 一次性密钥 / 初始密码的复制按钮由事件委托处理，避免动态节点重复绑定
     document.addEventListener('click', function (e) {
       var target = e.target;
@@ -3705,6 +3768,23 @@
         refreshCurrentView();
       }
     });
+  }
+
+  function bindEvents() {
+    // 阶段4前端解耦：按视图拆成独立绑定器，调用顺序与拆分前逐块完全一致（事件注册时序不变）
+    // 先固定内置手册基准，后续的服务端覆盖与「恢复默认」都以此为参照
+    captureManualDefaults();
+    mountPagers();
+    bindShellChrome();
+    bindPackagesView();
+    bindMissingView();
+    bindAuditView();
+    bindTokensView();
+    bindDictionaryView();
+    bindUsersView();
+    bindSecurityView();
+    bindManualAndConfirm();
+    bindGlobalListeners();
   }
 
   document.addEventListener('DOMContentLoaded', function () {

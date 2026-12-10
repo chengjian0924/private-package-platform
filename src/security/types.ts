@@ -1,4 +1,4 @@
-import type { Ecosystem } from '../packages/packages.service';
+import type { Ecosystem } from '../packages/names';
 
 /** 风险等级：none 表示无风险，其余为四级风险 */
 export type Severity = 'none' | 'low' | 'medium' | 'high' | 'critical';

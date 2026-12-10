@@ -4,24 +4,30 @@
 
 面向研发团队的内网 npm / PyPI 私有源与依赖包治理平台。MVP 只保留支撑核心价值的最小功能集合：**私有源发布与消费、管理员批量导入、缺失依赖自助补包、本地账号认证、审计追溯、上传包六维安全校验**，不包含证书签发、配额、审批流等非核心能力。
 
-> 生产部署（systemd + Nginx + 离线安装 + 备份恢复 + 验收清单）见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+> 生产部署：**当前交付形态为容器化**（三容器 / 双架构 / HTTP 直连），见 [docs/CONTAINER_DEPLOYMENT.md](docs/CONTAINER_DEPLOYMENT.md)；systemd 裸机形态、通用运维（生产配置、备份、监控、升级回滚）见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
 
 ## 0. 项目状态与文档索引
 
-**当前状态（2026-11-16）**：A 批次（A1–A4、A-03~A-07）与 B 批次（B1–B6）全部完成，15 套件 / 83 用例全绿，架构复评 76.3 / 100（单机部门级「有条件满足」）。待目标 Linux 主机按 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 第 7 节完成 A4 验收；未开始项为 C-04 审计转储与 C1–C4 架构升级。
+**当前状态（2026-12-09）**：A 批次（A1–A4、A-03~A-07）与 B 批次（B1–B6）全部完成；清单式导入确认移出范围，2026-12-08 完成死代码清理（certificates 空模块与 certificates 表、`MANIFEST_*`/`PKG_DEP_*`/`CERT_*` 错误码、`import_batches.manifest_key`、`limits.maxItems` 等），全量测试 71 套件（28 单元 + 43 e2e）/ 500 用例全绿；架构复评 76.3 / 100（2026-11-16 基线，单机部门级「有条件满足」）。待目标 Linux 主机按 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 第 7 节完成部署验收（A4 证书验收已随能力移出取消）；C-04 审计转储已闭环（`scripts/audit-dump.mjs`，见 DEPLOYMENT §8.2）；未开始项为 C1–C4 架构升级。
 
 | 文档 | 内容 |
 | --- | --- |
-| [YUANJIAN_PROJECT_HANDOFF.md](YUANJIAN_PROJECT_HANDOFF.md) | 进度存档：现状、已完成/待办、问题台账、关键决策、实现细节、历史对话 |
-| [docs/源鉴设计方案-v1.0.md](docs/源鉴设计方案-v1.0.md) | 设计方案 v1.0（13 章）：接口字段表、6 个状态机、10 域错误码表 |
-| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 生产部署手册：离线安装、生产配置与启动护栏、systemd、Nginx TLS、验收清单、备份、监控、升级回滚 |
-| [docs/ARCHITECTURE_FITNESS.md](docs/ARCHITECTURE_FITNESS.md) | 架构适配性评估：五维评分、问题台账、整改路线、上线风险清单 |
-| [docs/DESIGN_REVIEW.md](docs/DESIGN_REVIEW.md) | 安全校验设计评审：34 项问题、复审门槛、回归清单 |
-| [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) | 备份范围、RPO/RTO、脚本用法与验收标准 |
-| [docs/MISSING_REPORT_CI.md](docs/MISSING_REPORT_CI.md) | 缺包上报接入 CI：零依赖脚本、差集探测、`gaps.json` 格式、GitLab/Jenkins 示例 |
-| [docs/OFFLINE_DELIVERY.md](docs/OFFLINE_DELIVERY.md) | 离线交付三类产物、断网安装、降级策略 |
+| 📄 [docs/需求文档.md](docs/需求文档.md) | **需求文档 v1.0**：角色、功能需求清单（编号+优先级+实现状态）、非功能需求、范围外、已知差距 |
+| 📄 [docs/系统架构文档.md](docs/系统架构文档.md) | **系统架构文档 v1.0**：选型理由、进程角色、数据模型、安全闸门流水线、状态机、部署视图、演进路线 |
+| 📄 [docs/开发文档.md](docs/开发文档.md) | **开发文档 v1.0**：环境准备、开发流程与规约、接口清单、数据库与迁移、测试体系、脚本、排障、已知坑清单 |
+| [docs/CONTAINER_DEPLOYMENT.md](docs/CONTAINER_DEPLOYMENT.md) | **容器化部署手册（当前交付形态）**：三角色拆分 / 双架构 / 离线交付与现场构建、首次配置、验收、备份接入、升级排障 |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | **生产部署与运维总册（systemd 裸机 + 通用）**：离线交付与安装（§3）、生产配置与首启护栏、验收清单、备份与机制B启用（§8）、审计转储（§8.2）、监控、升级回滚 |
+| [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) | 两套备份机制：范围与语义、RPO/RTO、字典总闸、手工备份、恢复演练 |
 | [docs/ALERT_RULES.md](docs/ALERT_RULES.md) | Prometheus 抓取配置、22 项指标、16 条告警规则 |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | Web 控制台与 npm / pip / twine 客户端使用指引 |
+| [docs/MISSING_REPORT_CI.md](docs/MISSING_REPORT_CI.md) | 缺包上报接入 CI：零依赖脚本、差集探测、`gaps.json` 格式、GitLab/Jenkins 示例 |
+| [docs/OFFLINE_IMPORT.md](docs/OFFLINE_IMPORT.md) | 离线批量导入（dsh 生态两场景）：dshmarket 内网版导入、依赖闭包批量导入脚本手册 |
+| [docs/TEST_REPORTS.md](docs/TEST_REPORTS.md) | 测试与验收报告存档：模块 / 集成 / 系统 / 本地运行验证 / 完善功能验收（时点数据，当前基线见开发文档） |
+| [docs/PAGINATION_GUIDE.md](docs/PAGINATION_GUIDE.md) | 控制台分页组件使用说明 |
+| [docs/ARCHITECTURE_FITNESS.md](docs/ARCHITECTURE_FITNESS.md) | 架构适配性评估：五维评分、问题台账、整改路线、上线风险清单 |
+| [docs/DESIGN_REVIEW.md](docs/DESIGN_REVIEW.md) | 安全校验设计评审：34 项问题、复审门槛、回归清单 |
+| [docs/源鉴设计方案-v1.0.md](docs/源鉴设计方案-v1.0.md) | 设计方案 v1.0（13 章，历史设计基线）：接口字段表、6 个状态机、10 域错误码表 |
+| [docs/YUANJIAN_PROJECT_HANDOFF.md](docs/YUANJIAN_PROJECT_HANDOFF.md) | 进度与历史存档：已完成/待办、问题台账、关键决策、历史对话（2026-12-09 自根目录迁入） |
 
 ## 1. 技术栈
 
@@ -40,11 +46,11 @@
 
 ```
 private-package-platform/
-├── .env.development        # 开发环境配置（端口 3000，data/dev）
+├── .env.development        # 开发环境配置（端口 3001，data/dev）
 ├── .env.test               # 测试环境配置（端口 3100，data/test）
 ├── public/                 # Web 控制台（index.html / styles.css / app.js）
 ├── deploy/                 # yuanjian.service / nginx-yuanjian.conf 部署样例
-├── docs/                   # 部署与运维文档（DEPLOYMENT / ALERT_RULES / BACKUP_RESTORE / OFFLINE_DELIVERY / USER_GUIDE / MISSING_REPORT_CI / DESIGN_REVIEW）
+├── docs/                   # 全部文档索引见 README §0（部署：DEPLOYMENT / CONTAINER_DEPLOYMENT / BACKUP_RESTORE / ALERT_RULES…）
 ├── scripts/                # audit-dump.mjs / osv-sync.mjs / ci-report-missing.mjs / ci-provision-account.mjs / backup.sh / restore.sh / build-offline.sh / install-offline.sh
 ├── src/
 │   ├── auth/               # 本地账号口令、会话、API Token、用户管理、鉴权守卫
@@ -56,12 +62,11 @@ private-package-platform/
 │   ├── security/           # 上传包六维安全校验、分级处置、隔离区、漏洞库、定期复检、扫描 worker
 │   ├── audit/              # 审计日志与 CSV 导出（哈希链）
 │   ├── telemetry/          # 埋点事件（A4 裁剪后保留）
-│   ├── certificates/       # A4 预留空模块
 │   ├── storage/            # 内容寻址对象存储
 │   ├── db/                 # SQLite 连接与表结构
 │   ├── metrics/            # Prometheus 指标与 /metrics
 │   └── common/             # 错误码、异常过滤器、响应信封、traceId、日志、安全头/限流、时钟
-├── test/                   # e2e 测试（30 套件 196 用例）
+├── test/                   # 测试（28 单元 + 43 e2e 套件，500 用例）
 ├── package.json
 ├── jest.config.js
 ├── tsconfig.json
@@ -83,7 +88,7 @@ cd private-package-platform
 npm install       # 安装依赖（首次执行）
 npm run build     # tsc 编译到 dist/
 
-npm run start     # 开发环境：http://localhost:3000，数据目录 data/dev
+npm run start     # 开发环境：http://localhost:3001，数据目录 data/dev
 npm run start:test# 测试环境：http://localhost:3100，数据目录 data/test（与开发完全隔离）
 ```
 
@@ -96,12 +101,12 @@ npm run start:test# 测试环境：http://localhost:3100，数据目录 data/tes
 | 变量 | 开发环境 | 测试环境 | 说明 |
 | --- | --- | --- | --- |
 | `NODE_ENV` | `development` | `test` | 运行环境标识 |
-| `PORT` | `3000` | `3100` | 监听端口 |
+| `PORT` | `3001` | `3100` | 监听端口 |
 | `DEPLOY_MODE` | `direct` | 同左 | 部署形态：`direct`（默认，端口直连）或 `gateway`（统一网关）。**只有** gateway 形态护栏才强制 `BIND_HOST=127.0.0.1`，直连形态保持 `0.0.0.0` 不会被拒绝启动。该值同时决定限流/审计/日志的来源 IP 口径：direct 忽略 `X-Forwarded-For` 只取 TCP 对端（客户端伪造头无效）；gateway 只取网关注入的 XFF 最后一跳，忽略可伪造的前缀 |
 | `BIND_HOST` | `0.0.0.0` | 同左 | 监听地址；direct 形态保持 `0.0.0.0`（Docker 的 8860/8861/8862 → 3000 映射依赖），gateway 形态必须 `127.0.0.1`，IPv6-only 内网设 `::` |
 | `DATA_DIR` | `./data/dev` | `./data/test` | SQLite 与包文件根目录 |
 | `DICTIONARY_SYNC_INTERVAL_MS` | `1000` | `1000` | 字典覆盖层跨进程回读间隔（毫秒，0–60000，0 表示每次读取都回读）；三角色共享同一库，字典保存后其他进程在该间隔内自动同步，无需重启 |
-| `PUBLIC_BASE_URL` | `http://localhost:3000` | `http://localhost:3100` | 生成 tarball / 下载地址的基址 |
+| `PUBLIC_BASE_URL` | `http://localhost:3001` | `http://localhost:3100` | 生成 tarball / 下载地址的基址 |
 | `ALLOW_INSECURE_BASE_URL` | `false` | `false` | 显式豁免生产环境 `http://` 基址（A1）。取值为 `true`（三个入口全部放行）或逗号组合 `console,npm,pypi`（只放行指定入口）；当前生产为 HTTP 直连形态需设 `true`，切回 TLS 网关后必须改回 `false`。生产护栏按入口逐个判定，一处豁免不会顺带放行其它入口 |
 | `SESSION_TTL_SEC` | `28800` | `7200` | 会话绝对有效期（秒） |
 | `SESSION_IDLE_TTL_SEC` | `1800` | `900` | 会话空闲超时（秒） |
@@ -114,22 +119,21 @@ npm run start:test# 测试环境：http://localhost:3100，数据目录 data/tes
 | `LOGIN_MAX_FAILURES` | `5` | `5` | 连续失败达到该次数锁定账号 |
 | `LOGIN_LOCK_MINUTES` | `15` | `15` | 锁定时长（分钟），到期自动解锁 |
 | `BOOTSTRAP_ADMIN_USERNAME` | `admin` | `admin` | 首启建号的管理员名；用户表非空时不生效 |
-| `BOOTSTRAP_ADMIN_PASSWORD` | 示例值 | 示例值 | 仅首启建号用；生产会校验强度（≥ `PASSWORD_MIN_LENGTH` 位、不含用户名、非弱口令），建号后必须移除 |
+| `INITIAL_PASSWORD_ADMIN` | 默认 `admin123` | **首启必填** | 首启内置管理员口令，仅用户表为空时生效；生产必须显式设置并通过强度校验（≥ `PASSWORD_MIN_LENGTH` 位、不含用户名、非弱口令，默认 `admin123` 会被拒绝），否则启动拒绝建号；建号后从环境移除 |
+| `INITIAL_PASSWORD_USER` | 默认 `123123123` | 按需 | 新建/批量人员账号的初始口令，批量接口响应 `notice` 回显实际生效值 |
 
 容量与入库：
 
 | 变量 | 开发环境 | 测试环境 | 说明 |
 | --- | --- | --- | --- |
-| `MAX_MANIFEST_BYTES` | `10485760` | 同左 | 清单文件大小上限 |
-| `MAX_ITEMS` | `5000` | 同左 | 单批次条目上限 |
 | `MAX_UPLOAD_BYTES` | `209715200` | 同左 | 批量导入单文件上限（不进字典） |
 | `MAX_NPM_PUBLISH_BYTES` | `301989888` | 同左 | npm publish HTTP body 硬天花板（≈288MB，容纳 200MB 包体的 base64）；启动时固定，字典无法突破；切回网关时 `client_max_body_size` 需 ≥ 300m |
 | `MAX_PYPI_PUBLISH_BYTES` | `301989888` | 同左 | twine 上传 multer 单文件硬天花板（≈288MB）；启动时固定，字典无法突破 |
 | `MAX_NPM_UPLOAD_BYTES` | `209715200` | 同左 | npm 上传包业务上限（≈200MB）；**可在控制台「字典管理 → 上传包大小上限」运行时调整**，不得超过 HTTP 硬天花板 |
 | `MAX_PYPI_UPLOAD_BYTES` | `209715200` | 同左 | PyPI 上传包业务上限（≈200MB）；同上可运行时调整 |
 | `BATCH_DEFAULT_MODE` | `partial` | `partial` | 入库默认模式 |
-| `DEFAULT_NODE_TARGET` | `20.11.0` | 同左 | CSV/requirements 未声明 targets 时的默认值；**仅用于兼容性提示**，`engines.node` / `os` / `cpu` 不匹配只告警、不拦截 |
-| `DEFAULT_PYTHON_TARGET` | `3.11.9` | 同左 | 同上；**仅用于兼容性提示**，PyPI 为通用仓库，任意 Python 版本的 wheel 均可入库，该值不拦截包 |
+| `DEFAULT_NODE_TARGET` | 空 | 空 | 批量导入未声明 targets 时的默认比对目标。**留空=不比对、不告警（默认，通用源语义）**；配置后不匹配只告警、不拦截。必须填具体版本号，勿写范围表达式 |
+| `DEFAULT_PYTHON_TARGET` | 空 | 空 | 同上；PyPI 为通用仓库，任意 Python 版本的 wheel 均可入库，该值不拦截包 |
 
 两个目标版本都只影响提示文案，不改变入库判定。平台按通用源设计：npm / PyPI 均完整保留运行时元数据并透传给客户端，由 `npm` / `pip` 在拉取端按自身环境挑选包。
 
@@ -198,6 +202,7 @@ npm run start:test# 测试环境：http://localhost:3100，数据目录 data/tes
 | `BACKUP_INTERVAL_MINUTES` | `60` | `60` | 备份增量同步间隔（分钟），取值 1–10080。**可在控制台「字典管理」中运行时覆盖** |
 | `BACKUP_DIR` | `<DATA_DIR>/backups` | 同左 | 备份目录，目录结构与 `objects/` 同构（`<sha 前 2 位>/<sha256>`）；不能与 `objects/` 相同 |
 | `BACKUP_HEARTBEAT_MS` | `60000` | `0` | 调度心跳（毫秒）：决定改完字典多久按新间隔执行；`<=0` 关闭调度（测试用） |
+| `BACKUP_GC_DAYS` | `0` | 同左 | 机制A宽限期回收（天）：`0`=只增不删（默认）；`>0` 删除「源已被硬删除且超期」的副本，仍被引用的永不删。**可在控制台「字典管理 → 包文件备份」中运行时覆盖**（字典值优先于本环境变量）；见 [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) §2.3 |
 | `MISSING_AUTO_REPORT` | `true` | `true` | 下游拉取包失败（registry 404）时是否自动登记缺失依赖。**可在控制台「字典管理 → 缺包自动上报」中运行时覆盖**；关闭只停新增，已有记录保留，不影响显式上报接口 |
 
 限流与 registry 交互约定：
@@ -219,21 +224,21 @@ npm run start:test# 测试环境：http://localhost:3100，数据目录 data/tes
 
 ```bash
 # 健康检查：env/port/dataDir 应与所选环境一致
-curl -s http://127.0.0.1:3000/api/v1/health
+curl -s http://127.0.0.1:3001/api/v1/health
 
 # npm 协议探活
-curl -s http://127.0.0.1:3000/npm/-/ping        # 期望 {}
+curl -s http://127.0.0.1:3001/npm/-/ping        # 期望 {}
 
 # PyPI simple 索引
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/pypi/simple/   # 期望 200
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3001/pypi/simple/   # 期望 200
 
 # 未登录访问应返回 401 + traceId
-curl -s http://127.0.0.1:3000/api/v1/auth/me
+curl -s http://127.0.0.1:3001/api/v1/auth/me
 ```
 
-浏览器打开 `http://localhost:3000/`，用 `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD` 指定的初始管理员登录，系统会强制要求改密；改密后可看到「包管理 / 批量导入 / 缺失依赖 / 安全校验 / 审计日志 / 访问令牌 / 用户管理 / 字典管理 / 用户手册」九个视图。其余账号由管理员在「用户管理」中创建，初始密码只展示一次。侧栏按权限动态收敛：**审计日志、用户管理、字典管理仅管理员可见**；漏洞扫描关闭后，非管理员的安全校验入口自动隐藏，批量导入页也只保留上传卡并走「上传即基础校验 + 入库」快速通道。控制台通过 `GET /api/v1/features` 读取能力位并每分钟同步一次，无需刷新页面。
+浏览器打开 `http://localhost:3001/`，用 `BOOTSTRAP_ADMIN_USERNAME` / `INITIAL_PASSWORD_ADMIN`（默认 `admin` / `admin123`）指定的初始管理员登录，系统会强制要求改密；改密后可看到「包管理 / 批量导入 / 缺失依赖 / 安全校验 / 审计日志 / 访问令牌 / 用户管理 / 字典管理 / 用户手册」九个视图。其余账号由管理员在「用户管理」中创建，初始密码只展示一次。侧栏按权限动态收敛：**审计日志、用户管理、字典管理仅管理员可见**；漏洞扫描关闭后，非管理员的安全校验入口自动隐藏，批量导入页也只保留上传卡并走「上传即基础校验 + 入库」快速通道。控制台通过 `GET /api/v1/features` 读取能力位并每分钟同步一次，无需刷新页面。
 
-「字典管理」仅管理员可见（`config:manage` 权限），用于统一维护系统运行时配置：限流参数（开关 / 窗口 / 认证 / 读写上限）、漏洞扫描校验开关（扫描总开关 / 强制签名 / 漏洞库拦截）、保留清理策略（软删除包可恢复天数、日志文件保留天数，均默认 `30` / `180` 天，填 `0` 表示不自动清理）、包文件备份（启用开关、同步间隔）、缺包自动上报，以及**上传包大小上限**（npm / PyPI 分别设置，默认 200MB，用于放行大型离线插件包；控制台以 MB 为单位输入，系统内部按字节存储与校验；不得超过 env 的 HTTP 硬天花板）。保存后写入 `sys_dictionary` 表持久化并即时生效（业务模块经 `getConfig()` 读取 env 基线 + 字典覆盖的合并结果，无需重启）；三角色共享同一数据库，覆盖层按 `DICTIONARY_SYNC_INTERVAL_MS`（默认 1000ms）自动回读，控制台的变更会同步到 npm / pypi 进程，不需要逐容器重启。每次变更落审计日志（`config.dictionary.update`）。API：`GET/PUT /api/v1/dictionary`。
+「字典管理」仅管理员可见（`config:manage` 权限），用于统一维护系统运行时配置：限流参数（开关 / 窗口 / 认证 / 读写上限）、漏洞扫描校验开关（扫描总开关 / 强制签名 / 漏洞库拦截）、保留清理策略（软删除包可恢复天数、日志文件保留天数，均默认 `30` / `180` 天，填 `0` 表示不自动清理）、包文件备份（启用开关、同步间隔）、缺包自动上报，以及**上传包大小上限**（npm / PyPI 分别设置，默认 200MB，用于放行大型离线插件包；控制台以 MB 为单位输入，系统内部按字节存储与校验；不得超过 env 的 HTTP 硬天花板）。保存后写入 `sys_dictionary` 表持久化并即时生效（业务模块经 `getConfig()` 读取 env 基线 + 字典覆盖的合并结果，无需重启）；三角色共享同一数据库，覆盖层按 `DICTIONARY_SYNC_INTERVAL_MS`（默认 1000ms）自动回读，控制台的变更会同步到 npm / pypi 进程，不需要逐容器重启。每次变更落审计日志（保存 `config.dictionary.update`，恢复默认 `config.dictionary.reset`）。注意：控制台保存是**全量提交**，保存过的项以字典值为准、不再跟随环境变量；已覆盖的项可「恢复默认」删除覆盖行回到 env 基线。API：`GET/PUT /api/v1/dictionary`（保存）、`DELETE /api/v1/dictionary/{key}`（单项恢复，幂等）、`DELETE /api/v1/dictionary`（全部恢复）。
 
 「用户手册」所有登录用户只读，管理员可在页面内点「编辑手册」进入**所见即所得**编辑：直接在正文上改字，工具栏切换正文/要点/小标题/步骤/代码块，支持加粗、行内代码、链接与「该段可见权限」；粘贴 Markdown 或网页内容会自动转成排版，无需写 HTML。覆盖项按章节存 `user_manual` 表，未改过的章节用内置静态手册；「恢复默认」清空全部覆盖。写入时服务端按白名单清洗 HTML，脚本、事件属性与 `javascript:` 链接不会落库；每次保存写审计 `manual.content.update`。API：`GET/PUT /api/v1/manual/content`（PUT 需要 `config:manage`）。
 
@@ -241,7 +246,7 @@ curl -s http://127.0.0.1:3000/api/v1/auth/me
 
 包文件备份由 `BackupScheduler` 驱动（心跳 `BACKUP_HEARTBEAT_MS`，默认每分钟检查一次是否到了配置的间隔）：把 `objects/` 下的包对象**增量复制**到 `BACKUP_DIR`，目录结构与对象存储同构，因此备份文件可直接按 `<sha 前 2 位>/<sha256>` 找回。语义要点：
 
-- **只增不删**。关闭开关或调整间隔都只影响后续行为，备份目录里的文件一个都不动；备份不参与保留期清理，源对象被硬删除后备份仍然保留（这是备份的意义）。
+- **只增不删**（默认）。关闭开关或调整间隔都只影响后续行为，备份目录里的文件一个都不动；备份不参与保留期清理，源对象被硬删除后备份仍然保留（这是备份的意义）。如需控制目录体积，设 `BACKUP_GC_DAYS` 启用宽限回收，见 [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) §2.3。
 - **只备份被引用的对象**。上传中断留下的孤儿对象不进备份（备份只增不删，进去就永久占空间），由孤儿对象清扫（`SECURITY_ORPHAN_SWEEP_INTERVAL_MS`，默认 6 小时一轮）回收。
 - **隔离区一并镜像**。隔离样本复制到 `BACKUP_DIR/quarantine/<scanId>/`，隔离区常挂在独立卷，源卷损坏时仍可恢复；该子树按目录结构原样复制，不与对象键（两位十六进制桶）冲突。
 - **幂等**。每轮只补齐备份目录里缺失的对象，大小不一致的会被覆盖修复，重复执行安全。
@@ -250,13 +255,13 @@ curl -s http://127.0.0.1:3000/api/v1/auth/me
 
 ```bash
 # 登录并保存会话 Cookie
-curl -s -c cookie.txt -X POST http://127.0.0.1:3000/api/v1/auth/login \
+curl -s -c cookie.txt -X POST http://127.0.0.1:3001/api/v1/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"username":"admin","password":"<初始管理员口令>"}'
 
 # 首登必须改密：未改密时业务接口返回 403 AUTH_PASSWORD_CHANGE_REQUIRED
 # 强制改密不需要原密码（账号本来就是用初始口令登进来的）
-curl -s -b cookie.txt -X POST http://127.0.0.1:3000/api/v1/auth/change-password \
+curl -s -b cookie.txt -X POST http://127.0.0.1:3001/api/v1/auth/change-password \
   -H 'Content-Type: application/json' \
   -d '{"newPassword":"<新口令>"}'
 ```
@@ -269,19 +274,19 @@ curl -s -b cookie.txt -X POST http://127.0.0.1:3000/api/v1/auth/change-password 
 
 ```bash
 # npm
-npm config set registry http://<host>:3000/npm/
-npm login --registry http://<host>:3000/npm/
+npm config set registry http://<host>:3001/npm/
+npm login --registry http://<host>:3001/npm/
 npm publish
 npm install <package>
 
 # pip
-pip install --index-url http://<host>:3000/pypi/simple/ --trusted-host <host> <package>
+pip install --index-url http://<host>:3001/pypi/simple/ --trusted-host <host> <package>
 
 # twine
-twine upload --repository-url http://<host>:3000/pypi/ dist/*
+twine upload --repository-url http://<host>:3001/pypi/ dist/*
 ```
 
-令牌获取：控制台「访问令牌」页创建，或 `POST /api/v1/auth/tokens`；CLI 场景使用 Basic（`用户名:密码`）或 Bearer（`yj_...`）鉴权。
+令牌获取：控制台「访问令牌」页创建，或 `POST /api/v1/auth/tokens`。写路径鉴权口径（与 docs/需求文档.md FR-REG-04 一致）：**npm 写只认 API 令牌**（Basic 形式用户名任意、口令位填 `yj_...`，或 Bearer），账号口令不放行；**仅 twine** 额外允许账号口令 Basic（须已完成首次改密）。读路径匿名，无需凭据。
 
 几个容易踩到的运行时行为：
 
@@ -384,7 +389,7 @@ OSV 的原始格式与本平台的导入格式不同（OSV 是「一个漏洞 + 
 ```bash
 npm run vulndb:sync -- --out data/vulndb            # 下载 npm + PyPI，转成 data/vulndb/npm-001.json…
 npm run vulndb:sync -- --ecosystems pypi --max-records 300   # 试跑一小批
-npm run vulndb:sync -- --upload http://127.0.0.1:3000 --username admin --password '***'
+npm run vulndb:sync -- --upload http://127.0.0.1:3001 --username admin --password '***'
 ```
 
 脚本做四件事：下载（缓存在 `--cache` 目录，默认 `<out>/.cache`）、解压、转换、按 `--chunk-mb`（默认 20 MB）切片——导入接口单次上限 50 MB，npm 全量不分片一定超限。带 `--upload` 时逐片调用导入接口并按 `imported/updated/skipped` 汇总。
@@ -411,10 +416,10 @@ curl -s http://127.0.0.1:3000/metrics | grep 'yj_clock'
 
 ```bash
 npm run typecheck   # 全量类型检查
-npm test            # 14 个 e2e 套件（78 用例），真实启动 HTTP 服务
+npm test            # 71 套件（28 单元 + 43 e2e，共 500 用例），e2e 真实启动 HTTP 服务
 ```
 
-覆盖范围：
+覆盖范围：共 71 套件（28 单元 + 43 e2e）/ 500 用例，下表列出 19 个代表性 e2e 套件的核心场景，其余套件可用 `ls test/*.e2e-spec.ts test/unit/*.spec.ts` 枚举：
 
 | 套件 | 核心场景 |
 | --- | --- |
@@ -455,7 +460,7 @@ npm test            # 14 个 e2e 套件（78 用例），真实启动 HTTP 服�
 
 ## 11. MVP 边界
 
-- 不含证书签发、包签名签发（仅支持使用 `SECURITY_TRUSTED_KEYS` 配置的公钥验签）与配额、审批流；`src/certificates/` 为 A4 裁剪后的预留空模块，埋点能力保留。
+- 不含证书签发、包签名签发（仅支持使用 `SECURITY_TRUSTED_KEYS` 配置的公钥验签）与配额、审批流；原 A4 预留的 `src/certificates/` 空模块与 `certificates` 表已于 2026-12-08 移除，恢复该能力时按新设计重建。
 - 安全校验为静态规则 + 本地漏洞库快照，不内置杀毒引擎或动态沙箱；规则命中需结合人工复核，隔离区提供放行/废弃闭环。
 - 单机 SQLite，适用于内网中小团队；多实例部署需替换为外部数据库与共享对象存储。
 - 认证为本地账号体系（管理员唯一且首启创建、普通账号由管理员建号、首登强制改密、失败锁定），不提供 SSO/MFA；需要对接单位统一认证时需另行扩展。

@@ -14,8 +14,6 @@ process.env.AUTH_CACHE_TTL_MS = '5000';
 // 本地账号认证：账号由 app-factory 通过内置管理员流程创建（详见 app-factory.ts）
 // 口令强度、失败锁定阈值用 config 默认值（8 位 / 5 次 / 15 分钟），与生产基线一致
 
-process.env.MAX_MANIFEST_BYTES = String(10 * 1024 * 1024);
-process.env.MAX_ITEMS = '5000';
 process.env.MAX_UPLOAD_BYTES = String(200 * 1024 * 1024);
 process.env.BATCH_DEFAULT_MODE = 'partial';
 process.env.DEFAULT_NODE_TARGET = '20.11.0';

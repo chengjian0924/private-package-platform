@@ -25,15 +25,13 @@ export class ManualController {
   @RequirePermission('config:manage')
   update(@Req() req: AuthedRequest, @Body() body: unknown) {
     const result = this.manual.save(body, req.user?.id ?? null);
-    this.audit.log({
-      traceId: req.traceId ?? null,
+    this.audit.logFromRequest(req, {
       actorId: req.user?.id ?? null,
       actorTokenHash: req.user?.tokenId ?? null,
       action: 'manual.content.update',
       resourceType: 'user_manual',
       resourceId: 'default',
       result: 'success',
-      ip: clientIp(req),
       detail: { sections: result.changed },
     });
     return result;

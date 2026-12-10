@@ -118,15 +118,13 @@ export class SecurityController {
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     // RV-31：报告属于安全数据出口，下载行为落审计（含导出格式，便于追溯数据外发范围）
-    this.audit.log({
-      traceId: (req as Request & { traceId?: string }).traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user?.id ?? null,
       actorTokenHash: req.user?.tokenId ?? null,
       action: 'security.report.download',
       resourceType: 'security_scan',
       resourceId: id,
       result: 'success',
-      ip: clientIp(req),
       detail: {
         format: kind,
         package: `${scan.ecosystem}:${scan.package_name}@${scan.package_version}`,
@@ -187,7 +185,7 @@ export class SecurityController {
 
   @Post('rescan')
   @RequirePermission('security:manage')
-  rescan(@Req() req: AuthedRequest, @Body() _body: { scope?: string }) {
+  rescan(@Req() req: AuthedRequest) {
     return this.security.runRescan('manual', req.user?.id ?? null);
   }
 

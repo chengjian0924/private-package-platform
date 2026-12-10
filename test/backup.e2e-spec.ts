@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ADMIN, createTestApp, type TestContext } from './app-factory';
 import { makeNpmTarball, sha256 } from './fixtures';
-import { getConfig, getEnvConfig } from '../src/config/config';
+import { getConfig, getEnvConfig, resetConfigCache } from '../src/config/config';
 import { BackupService } from '../src/maintenance/backup.service';
 import { StorageService } from '../src/storage/storage.service';
 
@@ -163,5 +163,54 @@ describe('包文件备份（e2e）', () => {
 
     // 备份内容不因源对象消失而损坏
     expect(fs.statSync(backupPath(shaA)).size).toBeGreaterThan(0);
+  });
+
+  it('GC 默认关闭（BACKUP_GC_DAYS=0）：未引用的历史副本只增不删', async () => {
+    expect(getConfig().backup.gcDays).toBe(0);
+    const ghost = path.join(getConfig().backup.dir, 'ff', 'f'.repeat(64));
+    fs.mkdirSync(path.dirname(ghost), { recursive: true });
+    fs.writeFileSync(ghost, 'ghost-copy');
+    // 伪造 100 天前的 mtime：默认策略下也必须保留
+    const old = new Date(Date.now() - 100 * 86_400_000);
+    fs.utimesSync(ghost, old, old);
+
+    const result = await backup.runSweep();
+    expect(result.gcRemoved).toBe(0);
+    expect(fs.existsSync(ghost)).toBe(true);
+  });
+
+  it('GC 宽限期回收：源已消失且超期的副本删除，被引用与期内副本保留', async () => {
+    process.env.BACKUP_GC_DAYS = '7';
+    resetConfigCache();
+    try {
+      const shaC = await publishNpm(ctx, 'e2e-backup-c', '1.0.0');
+      await backup.runSweep(); // 让在引用对象进入备份目录
+
+      const stale = path.join(getConfig().backup.dir, 'ee', 'e'.repeat(64));
+      const fresh = path.join(getConfig().backup.dir, 'dd', 'd'.repeat(64));
+      fs.mkdirSync(path.dirname(stale), { recursive: true });
+      fs.mkdirSync(path.dirname(fresh), { recursive: true });
+      fs.writeFileSync(stale, 'old-orphan');
+      fs.writeFileSync(fresh, 'new-orphan');
+      const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000);
+      fs.utimesSync(stale, tenDaysAgo, tenDaysAgo); // 超期孤儿 → 应回收
+      // 上一用例留下的 100 天前 ghost（孤儿、超期）已在进入本用例的第一次 sweep 被回收
+      expect(fs.existsSync(path.join(getConfig().backup.dir, 'ff', 'f'.repeat(64)))).toBe(false);
+
+      const result = await backup.runSweep();
+      expect(result.gcRemoved).toBe(1); // 本轮只剩 stale
+      expect(result.gcBytes).toBeGreaterThan(0);
+      expect(fs.existsSync(stale)).toBe(false);
+      expect(fs.existsSync(fresh)).toBe(true); // 宽限期内保留
+      expect(fs.existsSync(backupPath(shaC))).toBe(true); // 被引用对象绝不删
+      expect(fs.existsSync(backupPath(shaA))).toBe(true);
+
+      // 重复执行幂等：已删的不会再报错，计数归零
+      const again = await backup.runSweep();
+      expect(again.gcRemoved).toBe(0);
+    } finally {
+      delete process.env.BACKUP_GC_DAYS;
+      resetConfigCache();
+    }
   });
 });

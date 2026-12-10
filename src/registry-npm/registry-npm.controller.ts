@@ -4,7 +4,9 @@ import * as semver from 'semver';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { ApiError } from '../common/errors';
-import { clientIp, parseCookies, parseBasicAuth, bearerToken } from '../common/http.util';
+import { clientIp } from '../common/http.util';
+import { readRegistryCredential } from '../registry-shared/credential.util';
+import { noteRegistryMiss } from '../registry-shared/miss-report.util';
 import { AuditService } from '../audit/audit.service';
 import { AuthService } from '../auth/auth.service';
 import { getConfig } from '../config/config';
@@ -81,34 +83,21 @@ export class RegistryNpmController {
 
   /** 拉取失败（404）时静默登记缺失依赖；任何异常都被 MissingService 吞掉，绝不影响协议响应 */
   private noteMiss(req: Request, name: string, versionSpec: string): void {
-    this.missing.reportRegistryMiss({
-      ecosystem: 'npm',
-      name,
-      versionSpec,
-      ip: clientIp(req),
-      userAgent: req.header('user-agent') || '',
-      // 私有 scope 的鉴权失败也表现为 404，标注出来供管理端区分“缺包”与“无权限”
-      authPresent: Boolean(req.header('authorization') || req.header('cookie')),
-    });
+    noteRegistryMiss(this.missing, 'npm', req, name, versionSpec);
   }
 
   private resolveUser(req: Request) {
-    const cookies = parseCookies(req.header('cookie'));
-    const sid = cookies['yj_sid'];
-    if (sid) {
-      const user = this.auth.resolveSession(sid);
+    const cred = readRegistryCredential(req);
+    if (cred.sid) {
+      const user = this.auth.resolveSession(cred.sid);
       if (user) return user;
     }
-    const bearer = bearerToken(req.header('authorization'));
-    if (bearer) {
-      const user = this.auth.resolveApiToken(bearer);
+    if (cred.bearer) {
+      const user = this.auth.resolveApiToken(cred.bearer);
       if (user) return user;
     }
-    const basic = parseBasicAuth(req.header('authorization'));
-    if (basic) {
-      // 非登录请求的 Basic 只认 API Token：口令校验走 scrypt 较慢，不宜挂在每次 packument 拉取上
-      return this.auth.resolveApiToken(basic.password);
-    }
+    // 非登录请求的 Basic 只认 API Token：口令校验走 scrypt 较慢，不宜挂在每次 packument 拉取上
+    if (cred.basic) return this.auth.resolveApiToken(cred.basic.password);
     return null;
   }
 
@@ -205,14 +194,12 @@ export class RegistryNpmController {
     if (user.mustChangePassword) throw new ApiError('AUTH_PASSWORD_CHANGE_REQUIRED');
 
     const token = this.auth.createApiToken(user.id, `npm-cli-${user.username}`);
-    this.audit.log({
-      traceId: (req as Request & { traceId?: string }).traceId,
+    this.audit.logFromRequest(req, {
       actorId: user.id,
       action: 'auth.npm_login',
       resourceType: 'user',
       resourceId: user.id,
       result: 'success',
-      ip: clientIp(req),
     });
     res.status(201).json({ ok: true, id: `org.couchdb.user:${username}`, token: token.token });
   }
@@ -445,15 +432,13 @@ export class RegistryNpmController {
       this.packages.mergeDistTags(name, distTags, published);
     }
 
-    this.audit.log({
-      traceId,
+    this.audit.logFromRequest(req, {
       actorId: user.id,
       actorTokenHash: user.tokenId ?? null,
       action: 'package.publish',
       resourceType: 'package',
       resourceId: name,
       result: 'success',
-      ip: clientIp(req),
       detail: { ecosystem: 'npm', versions: published, source: 'cli', distTags },
     });
 

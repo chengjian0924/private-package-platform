@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuditController } from './audit/audit.controller';
 import { AuthController } from './auth/auth.controller';
-import { CertificatesModule } from './certificates/certificates.module';
 import { CoreModule } from './core.module';
 import { DictionaryController } from './dictionary/dictionary.controller';
 import { ImportController } from './import/import.controller';
@@ -21,7 +20,7 @@ import { SecurityScheduler } from './security/scheduler';
  * 后台任务（定期复检、隔离区销毁、扫描恢复）只在本角色启用，保证全平台单实例执行。
  */
 @Module({
-  imports: [CoreModule, CertificatesModule],
+  imports: [CoreModule],
   controllers: [
     AuthController,
     PackagesController,

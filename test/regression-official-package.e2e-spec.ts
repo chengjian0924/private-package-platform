@@ -1,8 +1,11 @@
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import request from 'supertest';
 import { ADMIN, createTestApp, type TestContext } from './app-factory';
 
-const WHEEL = '/Users/kong/Downloads/numpy-2.5.5-cp315-cp315t-win_arm64.whl';
+// 可选本机夹具：优先环境变量，默认取当前用户 Downloads（不存在则整案跳过）
+const WHEEL = process.env.YJ_TEST_NUMPY_WHEEL || path.join(os.homedir(), 'Downloads', 'numpy-2.5.5-cp315-cp315t-win_arm64.whl');
 
 describe('F2 官方大包行为规则误报不阻断导入（e2e）', () => {
   let ctx: TestContext;

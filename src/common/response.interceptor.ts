@@ -17,10 +17,6 @@ export class ResponseInterceptor implements NestInterceptor {
       return next.handle();
     }
 
-    if (res.getHeader('X-No-Envelope')) {
-      return next.handle();
-    }
-
     return next.handle().pipe(
       map((data) => ({
         code: 0,

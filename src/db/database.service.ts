@@ -118,7 +118,6 @@ CREATE TABLE IF NOT EXISTS import_batches (
   targets TEXT,
   stats TEXT,
   report_key TEXT,
-  manifest_key TEXT,
   created_at TEXT NOT NULL,
   finished_at TEXT
 );
@@ -326,16 +325,6 @@ CREATE TABLE IF NOT EXISTS security_rescan_runs (
   finished_at TEXT
 );
 
--- A4：证书相关数据表保留（只读），业务入口已裁剪，后续迭代直接复用
-CREATE TABLE IF NOT EXISTS certificates (
-  id TEXT PRIMARY KEY,
-  subject TEXT,
-  serial TEXT,
-  status TEXT,
-  issued_at TEXT,
-  created_at TEXT
-);
-
 -- 字典管理：运行时配置覆盖项，value 为 JSON 编码后的标量；
 -- 读取时与 env 基线合并（getConfig()），保存后即时生效并落审计
 CREATE TABLE IF NOT EXISTS sys_dictionary (
@@ -409,6 +398,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     this.ensureColumn('api_tokens', 'revoke_reason', 'TEXT');
     // 令牌有效期：老库补列后存量令牌 expires_at 为 NULL，语义是永不过期，不会被误判失效
     this.ensureColumn('api_tokens', 'expires_at', 'TEXT');
+    // 死结构清理（2026-12-08）：import_batches.manifest_key 恒 NULL 且零读取；
+    // certificates 表随 A4 空模块一并移除。DROP 前先探测，存量库/新库启动都幂等。
+    this.dropColumn('import_batches', 'manifest_key');
+    this.dropTable('certificates');
 
     // PyPI 版本键改为 PEP 440 相等语义：存量 1.0 / 1.0.0 需在启动时收敛，
     // 否则 findVersion('1.0') 查不到旧库的 1.0.0，出现「同一个包装两次」。
@@ -585,6 +578,23 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     } else {
       this.logger.log(`PyPI 版本键迁移：${changed.length} 条已按 PEP 440 归一`);
     }
+  }
+
+  /** 删除死列：列或表不存在时静默跳过（幂等，多进程并发启动安全） */
+  private dropColumn(table: string, column: string): void {
+    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!columns.some((item) => item.name === column)) return;
+    try {
+      this.db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+    } catch (err) {
+      // 多进程并发启动时另一进程可能刚删掉同一列，忽略该竞态错误（同 ensureColumn）
+      if (!/no such column/i.test((err as Error).message)) throw err;
+    }
+  }
+
+  /** 删除废弃表：不存在时跳过 */
+  private dropTable(table: string): void {
+    this.db.exec(`DROP TABLE IF EXISTS ${table}`);
   }
 
   private ensureColumn(table: string, column: string, ddl: string): void {

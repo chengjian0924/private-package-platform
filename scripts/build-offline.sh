@@ -47,7 +47,9 @@ npm run build
 echo "==> 3/4 打包应用源码"
 rsync -a \
   --exclude node_modules --exclude data --exclude dist --exclude dist-offline \
-  --exclude backups --exclude .git \
+  --exclude backups --exclude .git --exclude .workbuddy \
+  --exclude .env.development --exclude .env.test --exclude .DS_Store \
+  --exclude 'data*' --exclude logs \
   "$ROOT/" "$STAGE/app/"
 tar -czf "$STAGE/yuanjian-app-${VERSION}-${STAMP}.tar.gz" -C "$STAGE/app" .
 

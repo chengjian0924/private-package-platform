@@ -73,15 +73,20 @@
 
   // ---------- 基础工具 ----------
 
+  // 转义单实现在 public/ui-util.js：浏览器由 index.html 先行加载；
+  // node 单测独立 require 本文件（无 YJUI）时按兄弟路径引导加载同一实现。
+  // YJUI.escapeHtml 已覆盖双引号与单引号，escapeAttr 与其语义等价
+  //（属性均以双引号包裹，&#39; 在属性里解析回 '，与原文一致）
+  if (typeof globalThis.YJUI === 'undefined' && typeof require === 'function') {
+    require('./ui-util.js');
+  }
+
   function escapeHtml(value) {
-    return String(value == null ? '' : value)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+    return globalThis.YJUI.escapeHtml(value);
   }
 
   function escapeAttr(value) {
-    return escapeHtml(value).replace(/"/g, '&quot;');
+    return escapeHtml(value);
   }
 
   function unwrap(node) {

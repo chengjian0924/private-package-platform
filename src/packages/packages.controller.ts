@@ -58,28 +58,24 @@ export class PackagesController {
     const isAdmin = user.role === 'admin';
     try {
       const result = this.packages.deleteVersion(id, user.id, { isAdmin });
-      this.audit.log({
-        traceId: req.traceId,
+      this.audit.logFromRequest(req, {
         actorId: user.id,
         actorTokenHash: user.tokenId,
         action: 'package.version.delete',
         resourceType: 'package_version',
         resourceId: id,
         result: 'success',
-        ip: clientIp(req),
         detail: { ...result, actorRole: user.role },
       });
       return result;
     } catch (err) {
-      this.audit.log({
-        traceId: req.traceId,
+      this.audit.logFromRequest(req, {
         actorId: user.id,
         actorTokenHash: user.tokenId,
         action: 'package.version.delete',
         resourceType: 'package_version',
         resourceId: id,
         result: 'failure',
-        ip: clientIp(req),
         detail: { versionId: id, actorRole: user.role, reason: (err as Error).message },
       });
       throw err;
@@ -97,28 +93,24 @@ export class PackagesController {
     const isAdmin = user.role === 'admin';
     try {
       const result = this.packages.restoreVersion(id, user.id, { isAdmin });
-      this.audit.log({
-        traceId: req.traceId,
+      this.audit.logFromRequest(req, {
         actorId: user.id,
         actorTokenHash: user.tokenId,
         action: 'package.version.restore',
         resourceType: 'package_version',
         resourceId: id,
         result: 'success',
-        ip: clientIp(req),
         detail: { ...result, actorRole: user.role },
       });
       return result;
     } catch (err) {
-      this.audit.log({
-        traceId: req.traceId,
+      this.audit.logFromRequest(req, {
         actorId: user.id,
         actorTokenHash: user.tokenId,
         action: 'package.version.restore',
         resourceType: 'package_version',
         resourceId: id,
         result: 'failure',
-        ip: clientIp(req),
         detail: { versionId: id, actorRole: user.role, reason: (err as Error).message },
       });
       throw err;
@@ -148,28 +140,24 @@ export class PackagesController {
 
     try {
       const result = await this.purge.purge(id, body?.confirmName);
-      this.audit.log({
-        traceId: req.traceId,
+      this.audit.logFromRequest(req, {
         actorId: user.id,
         actorTokenHash: user.tokenId,
         action: 'package.version.purge',
         resourceType: 'package_version',
         resourceId: id,
         result: 'success',
-        ip: clientIp(req),
         detail: { ...result, actorRole: user.role },
       });
       return result;
     } catch (err) {
-      this.audit.log({
-        traceId: req.traceId,
+      this.audit.logFromRequest(req, {
         actorId: user.id,
         actorTokenHash: user.tokenId,
         action: 'package.version.purge',
         resourceType: 'package_version',
         resourceId: id,
         result: 'failure',
-        ip: clientIp(req),
         detail: { versionId: id, actorRole: user.role, reason: (err as Error).message },
       });
       throw err;

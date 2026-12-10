@@ -28,17 +28,6 @@ export const ERROR_DEFS: Record<string, ErrorDef> = {
   AUTH_PASSWORD_CHANGE_REQUIRED: { status: 403, message: '首次登录需先修改密码' },
   AUTH_SERVICE_ACCOUNT: { status: 403, message: '机器账号不支持口令登录，请使用访问令牌' },
 
-  // 清单解析
-  MANIFEST_FORMAT_INVALID: { status: 400, message: '清单文件格式不正确' },
-  MANIFEST_ENCODING_INVALID: { status: 400, message: '清单文件编码必须为 UTF-8' },
-  MANIFEST_FIELD_MISSING: { status: 400, message: '清单必填字段缺失' },
-  MANIFEST_DUPLICATE_ITEM: { status: 400, message: '清单中存在重复条目' },
-  MANIFEST_REQUIREMENT_UNSUPPORTED: { status: 400, message: '清单中存在暂不支持的依赖写法' },
-  MANIFEST_TOO_LARGE: { status: 413, message: '清单文件超过大小上限' },
-  MANIFEST_ITEM_LIMIT_EXCEEDED: { status: 413, message: '清单条目数超过上限' },
-  MANIFEST_EMPTY: { status: 400, message: '清单中没有可导入的条目' },
-  TARGET_UNDECLARED: { status: 400, message: '清单缺少运行时目标（targets）声明' },
-
   // 包与版本
   PKG_NOT_FOUND: { status: 404, message: '依赖包不存在' },
   // 与 PKG_NOT_FOUND 区分：包本身在、只是没有 active 版本（全部隔离或已删除）。
@@ -53,10 +42,6 @@ export const ERROR_DEFS: Record<string, ErrorDef> = {
   PKG_TARBALL_INVALID: { status: 400, message: 'npm 包文件无法解析' },
   PKG_METADATA_MISMATCH: { status: 400, message: '包内元数据与清单不一致' },
   PKG_RUNTIME_INCOMPATIBLE: { status: 400, message: '包与目标运行时版本不兼容' },
-  // 以下两项为历史遗留：入库阶段已不再做跨包依赖判定，保留仅为兼容已有批次报告中的 reasonCodes
-  PKG_DEP_UNRESOLVED: { status: 400, message: '依赖项在私有源中无法解析' },
-  PKG_DEP_INCOMPATIBLE: { status: 400, message: '依赖版本范围无法满足' },
-  PKG_YANKED: { status: 409, message: '该版本已撤回' },
   PKG_VERSION_DELETED: { status: 409, message: '该版本已被删除，可在包管理中勾选「包含已删除」后恢复' },
   PKG_VERSION_NOT_DELETED: { status: 409, message: '该版本未被删除，无需恢复' },
   PKG_VERSION_STATE_INVALID: { status: 409, message: '该版本当前状态不允许该操作' },
@@ -108,9 +93,6 @@ export const ERROR_DEFS: Record<string, ErrorDef> = {
   SEC_RESCAN_BUSY: { status: 409, message: '复检正在进行中，请等待本轮完成后再试' },
   // 字典管理：漏洞扫描总开关关闭时，复检等安全操作直接拒绝并给出开启入口
   SEC_SCAN_DISABLED: { status: 409, message: '漏洞扫描与校验已关闭，请先在「字典管理」中开启' },
-
-  // A4 预留
-  CERT_FEATURE_DISABLED: { status: 410, message: '证书签发能力已在本版本裁剪' },
 };
 
 export class ApiError extends Error {

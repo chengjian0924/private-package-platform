@@ -80,26 +80,22 @@ export class AuthController {
         userAgent: req.header('user-agent'),
       });
       res.setHeader('Set-Cookie', this.auth.sessionCookie(result.sid, result.maxAge, this.auth.cookieSecureFor(req)));
-      this.audit.log({
-        traceId: req.traceId,
+      this.audit.logFromRequest(req, {
         actorId: result.user.id,
         action: 'auth.login',
         resourceType: 'user',
         resourceId: result.user.id,
         result: 'success',
-        ip: clientIp(req),
         userAgent: req.header('user-agent'),
         detail: { username: result.user.username, role: result.user.role },
       });
       return { user: result.user, mustChangePassword: result.user.mustChangePassword };
     } catch (err) {
-      this.audit.log({
-        traceId: req.traceId,
+      this.audit.logFromRequest(req, {
         action: 'auth.login',
         resourceType: 'user',
         resourceId: username,
         result: 'failure',
-        ip: clientIp(req),
         userAgent: req.header('user-agent'),
         // 只记录失败类型，不记录任何口令片段
         detail: { code: (err as { code?: string }).code ?? 'AUTH_INVALID_CREDENTIALS' },
@@ -116,14 +112,12 @@ export class AuthController {
     if (user) {
       // 全局登出：吊销该用户在所有端的会话
       const revoked = this.auth.revokeUserSessions(user.id, 'logout');
-      this.audit.log({
-        traceId: req.traceId,
+      this.audit.logFromRequest(req, {
         actorId: user.id,
         action: 'auth.logout',
         resourceType: 'user',
         resourceId: user.id,
         result: 'success',
-        ip: clientIp(req),
         detail: { revokedSessions: revoked, scope: 'global' },
       });
     }
@@ -159,14 +153,12 @@ export class AuthController {
       confirmPassword: body.confirmPassword,
       currentSid: sid,
     });
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'auth.password.change',
       resourceType: 'user',
       resourceId: req.user!.id,
       result: 'success',
-      ip: clientIp(req),
     });
     return { changed: true };
   }
@@ -216,14 +208,12 @@ export class AuthController {
       accountType: body?.accountType,
     });
     const isService = created.user.accountType === 'service';
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'auth.user.create',
       resourceType: 'user',
       resourceId: created.user.id,
       result: 'success',
-      ip: clientIp(req),
       detail: { username: created.user.username, role: created.user.role, accountType: created.user.accountType },
     });
     return {
@@ -243,14 +233,12 @@ export class AuthController {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="user-import-template.xlsx"');
     res.setHeader('Content-Length', String(buffer.length));
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'auth.user.batch_template',
       resourceType: 'user',
       resourceId: 'template',
       result: 'success',
-      ip: clientIp(req),
       detail: { bytes: buffer.length },
     });
     res.end(buffer);
@@ -280,15 +268,13 @@ export class AuthController {
     }
 
     const result = await this.auth.createUsersBatch(items);
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'auth.user.batch_create',
       resourceType: 'user',
       // 批量操作不落单个资源 id，用成功数标识一次操作
       resourceId: `batch:${result.createdCount}`,
       result: result.failedCount > 0 ? 'failure' : 'success',
-      ip: clientIp(req),
       detail: {
         total: result.total,
         created: result.createdCount,
@@ -298,7 +284,7 @@ export class AuthController {
     });
     return {
       ...result,
-      notice: '初始密码统一为 123123123（管理员账号唯一，不可批量创建）；首次登录必须改密',
+      notice: `初始密码统一为 ${getConfig().auth.initialPasswordUser}（管理员账号唯一，不可批量创建）；首次登录必须改密`,
     };
   }
 
@@ -312,14 +298,12 @@ export class AuthController {
       displayName: body?.displayName,
       email: body?.email,
     });
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'auth.user.update',
       resourceType: 'user',
       resourceId: id,
       result: 'success',
-      ip: clientIp(req),
       detail: { role: updated.role, status: updated.status },
     });
     return { user: updated };
@@ -331,14 +315,12 @@ export class AuthController {
   @RequirePermission('user:manage')
   async resetPassword(@Req() req: AuthedRequest, @Param('id') id: string) {
     const result = await this.auth.resetPassword(id);
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'auth.user.reset_password',
       resourceType: 'user',
       resourceId: id,
       result: 'success',
-      ip: clientIp(req),
       detail: { username: result.user.username },
     });
     return { ...result, notice: '新密码仅展示一次，该用户所有会话已失效' };
@@ -361,14 +343,12 @@ export class AuthController {
     if (!target) throw new ApiError('SYS_NOT_FOUND', { resource: 'user' });
     const name = (body?.name || `ci-${target.username}`).slice(0, 80);
     const created = this.auth.createApiToken(target.id, name, parseTokenTtl(body?.expiresInDays));
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'auth.token.issue',
       resourceType: 'api_token',
       resourceId: name,
       result: 'success',
-      ip: clientIp(req),
       detail: { name, targetUserId: target.id, targetUsername: target.username, accountType: target.accountType, expiresAt: created.expiresAt },
     });
     return { ...created, notice: '令牌仅在本次响应中展示，请立即写入 CI 密文变量' };
@@ -387,14 +367,12 @@ export class AuthController {
     const target = this.auth.findUserByIdAnyStatus(id);
     if (!target) throw new ApiError('SYS_NOT_FOUND', { resource: 'user' });
     const revoked = this.auth.revokeAllApiTokens(target.id, 'bulk_revoke');
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'auth.token.revoke_all',
       resourceType: 'user',
       resourceId: target.id,
       result: 'success',
-      ip: clientIp(req),
       detail: { targetUsername: target.username, revoked },
     });
     return { revoked, notice: '令牌已永久作废，重新启用账号也不会恢复，需要重新签发' };
@@ -408,14 +386,12 @@ export class AuthController {
   createToken(@Req() req: AuthedRequest, @Body() body: { name?: string; expiresInDays?: number }) {
     const name = (body?.name || 'cli-token').slice(0, 80);
     const created = this.auth.createApiToken(req.user!.id, name, parseTokenTtl(body?.expiresInDays));
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'auth.token.create',
       resourceType: 'api_token',
       resourceId: name,
       result: 'success',
-      ip: clientIp(req),
       detail: { name, expiresAt: created.expiresAt },
     });
     return { ...created, notice: '令牌仅在创建时展示一次，请立即保存' };
@@ -448,14 +424,12 @@ export class AuthController {
   revokeToken(@Req() req: AuthedRequest) {
     const hash = (req.params as Record<string, string>).tokenHash;
     if (this.auth.revokeApiToken(req.user!.id, hash)) {
-      this.audit.log({
-        traceId: req.traceId,
+      this.audit.logFromRequest(req, {
         actorId: req.user!.id,
         action: 'auth.token.revoke',
         resourceType: 'api_token',
         resourceId: shortTokenId(hash),
         result: 'success',
-        ip: clientIp(req),
         detail: { scope: 'self' },
       });
       return { revoked: true, scope: 'self' };
@@ -466,14 +440,12 @@ export class AuthController {
     }
     const owner = this.auth.revokeApiTokenByHash(hash, 'admin_revoke');
     if (!owner) throw new ApiError('AUTH_TOKEN_INVALID');
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'auth.token.revoke',
       resourceType: 'api_token',
       resourceId: shortTokenId(hash),
       result: 'success',
-      ip: clientIp(req),
       detail: { scope: 'other', targetUserId: owner.userId, targetUsername: owner.username },
     });
     return { revoked: true, scope: 'other', ownerUsername: owner.username };

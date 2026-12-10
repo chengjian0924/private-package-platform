@@ -25,6 +25,7 @@ export interface DictionaryOverrides {
   'retention.logDays'?: number;
   'backup.enabled'?: boolean;
   'backup.intervalMinutes'?: number;
+  'backup.gcDays'?: number;
   'missing.autoReport'?: boolean;
   'limits.maxNpmUploadBytes'?: number;
   'limits.maxPypiUploadBytes'?: number;
@@ -33,8 +34,12 @@ export interface DictionaryOverrides {
 const RATE_LIMIT_KEYS = ['enabled', 'windowMs', 'authMax', 'writeMax', 'readMax', 'registryMax'] as const;
 const SECURITY_KEYS = ['scanEnabled', 'requireSignature', 'requireAdvisoryDb'] as const;
 const RETENTION_KEYS = ['deletedPackageDays', 'logDays'] as const;
-/** 备份目录（backup.dir）刻意不在字典里：它决定数据落哪块盘，属于部署参数而非运行时开关 */
-const BACKUP_KEYS = ['enabled', 'intervalMinutes'] as const;
+/**
+ * 备份目录（backup.dir）刻意不在字典里：它决定数据落哪块盘，属于部署参数而非运行时开关。
+ * 机制B（backup.sh 整机归档）的 RETAIN_DAYS/RETAIN_MAX 也不在字典里：由应用外的 cron 脚本
+ * 直接读自身环境变量，应用运行时无从注入，硬做联动只会增加耦合与失败面。
+ */
+const BACKUP_KEYS = ['enabled', 'intervalMinutes', 'gcDays'] as const;
 const MISSING_KEYS = ['autoReport'] as const;
 /**
  * 上传大小只登记业务上限，不登记 HTTP 硬天花板（maxNpmPublishBytes / maxPypiPublishBytes）。

@@ -14,28 +14,15 @@ import {
 import { AnyFilesInterceptor } from '@nestjs/platform-express';
 import AdmZip from 'adm-zip';
 import type { Response } from 'express';
-import { diskStorage } from 'multer';
-import { mkdirSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { ApiError } from '../common/errors';
 import { clientIp, randomToken } from '../common/http.util';
+import { diskTmpStorage } from '../common/multer-storage';
 import { AuditService } from '../audit/audit.service';
 import { AuthGuard, RequirePermission, type AuthedRequest } from '../auth/auth.guard';
 import { getConfig } from '../config/config';
 import { ImportService, type UploadFileInput } from './import.service';
-
-/** 上传先落磁盘再处理：避免多文件同时驻留内存（B1） */
-function diskTmpStorage() {
-  return diskStorage({
-    destination: (_req, _file, cb) => {
-      const dir = getConfig().tmpDir;
-      mkdirSync(dir, { recursive: true });
-      cb(null, dir);
-    },
-    filename: (_req, _file, cb) => cb(null, `upload-${Date.now()}-${randomToken(6)}`),
-  });
-}
 
 @Controller('api/v1/import-batches')
 @UseGuards(AuthGuard)
@@ -105,14 +92,12 @@ export class ImportController {
       });
       // 幂等命中时批次是复用的，审计里标出来，避免「一次上传两条创建记录」看起来像重复提交成功
       const deduplicated = 'deduplicated' in result && result.deduplicated === true;
-      this.audit.log({
-        traceId: req.traceId,
+      this.audit.logFromRequest(req, {
         actorId: req.user!.id,
         action: 'import.batch.create',
         resourceType: 'import_batch',
         resourceId: result.batchId,
         result: 'success',
-        ip: clientIp(req),
         detail: {
           mode: 'auto',
           uploaded: files.length,
@@ -132,14 +117,12 @@ export class ImportController {
   @RequirePermission('import:run')
   async validate(@Req() req: AuthedRequest, @Param('id') id: string) {
     const result = await this.service.validate(id);
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'import.batch.validate',
       resourceType: 'import_batch',
       resourceId: id,
       result: 'success',
-      ip: clientIp(req),
       detail: result.stats,
     });
     return result;
@@ -154,14 +137,12 @@ export class ImportController {
   ) {
     const mode = body?.mode === 'strict' ? 'strict' : 'partial';
     const result = await this.service.commit(id, mode, req.user!.id);
-    this.audit.log({
-      traceId: req.traceId,
+    this.audit.logFromRequest(req, {
       actorId: req.user!.id,
       action: 'import.batch.commit',
       resourceType: 'import_batch',
       resourceId: id,
       result: result.stats.failed > 0 ? 'failure' : 'success',
-      ip: clientIp(req),
       detail: result.stats,
     });
     return result;

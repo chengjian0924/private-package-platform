@@ -14,7 +14,7 @@
  *
  * 用法：
  *   node scripts/import-npm-batch.mjs \
- *     --zip /Users/kong/Downloads/njcb-offline-plugins-win-x64.zip \
+ *     --zip ./njcb-offline-plugins-win-x64.zip \
  *     --base http://<host>:3000 --username admin --token "$YJ_TOKEN" \
  *     --batch-size 20 --concurrency 4 --dry-run
  *

@@ -13,6 +13,7 @@ import { ManualService } from './manual/manual.service';
 import { MissingService } from './missing/missing.service';
 import { PackagePurgeService } from './packages/package-purge.service';
 import { PackagesService } from './packages/packages.service';
+import { QuarantineMaintenanceService } from './security/quarantine-maintenance.service';
 import { SecurityService } from './security/security.service';
 import { VulnerabilityService } from './security/vuln.service';
 import { StorageService } from './storage/storage.service';
@@ -37,6 +38,7 @@ const SHARED = [
   PackagePurgeService,
   MissingService,
   VulnerabilityService,
+  QuarantineMaintenanceService,
   SecurityService,
   MetricsService,
 ];

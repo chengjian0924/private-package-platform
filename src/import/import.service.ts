@@ -3,6 +3,8 @@ import * as fsp from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '../common/errors';
 import { nowIso, sha256File, sha256Hex } from '../common/http.util';
+import { csvDocument } from '../common/csv.util';
+import { safeJson } from '../common/json.util';
 import { DatabaseService } from '../db/database.service';
 import {
   parseSdistFilename,
@@ -35,7 +37,6 @@ interface BatchRow {
   targets: string | null;
   stats: string | null;
   report_key: string | null;
-  manifest_key: string | null;
   created_at: string;
   finished_at: string | null;
 }
@@ -54,13 +55,6 @@ interface ItemRow {
   reason_codes: string | null;
   detail: string | null;
   package_version_id: string | null;
-}
-
-// CSV 单元格转义：以 = + - @ 开头的内容会被 Excel 当公式执行，前置单引号强制按文本处理
-function csvCell(value: unknown): string {
-  let raw = value === null || value === undefined ? '' : String(value);
-  if (/^[=+\-@\t\r]/.test(raw)) raw = `'${raw}`;
-  return /[",\n\r]/.test(raw) ? `"${raw.replace(/"/g, '""')}"` : raw;
 }
 
 interface ItemDetail {
@@ -97,15 +91,6 @@ const BATCH_STATUS = {
   partial: 'PARTIAL_COMPLETED',
   failed: 'FAILED',
 } as const;
-
-function safeJson<T>(raw: string | null, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
 
 /**
  * 批次条目对外展示的失败原因。
@@ -222,8 +207,8 @@ export class ImportService {
     const ecosystems = new Set(identified.map((i) => i.ecosystem));
 
     this.db.run(
-      `INSERT INTO import_batches (id, manifest_hash, ecosystem, mode, status, operator_id, targets, stats, manifest_key, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO import_batches (id, manifest_hash, ecosystem, mode, status, operator_id, targets, stats, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
       id,
       manifestHash,
       ecosystems.size === 1 ? [...ecosystems][0] : 'mixed',
@@ -232,7 +217,6 @@ export class ImportService {
       input.operatorId,
       JSON.stringify(targets),
       JSON.stringify({ total: 0, autoIdentified: true }),
-      null,
       createdAt,
     );
 
@@ -650,6 +634,7 @@ export class ImportService {
         const buffer = await fsp.readFile(this.storage.absolutePath(detail.storedFile));
         const stored = await this.storage.putObject(buffer);
 
+        // 阶段 4 P1：把刚读出的 buffer 透传给扫描，不再从对象库重复整读同一文件
         const versionRow = await this.packages.insertVersion({
           ecosystem: item.ecosystem,
           name: item.name,
@@ -663,7 +648,7 @@ export class ImportService {
           compatibility: detail.compatibility || null,
           uploaderId: operatorId,
           source: 'batch',
-        });
+        }, { scanBuffer: buffer });
 
         this.db.run(
           "UPDATE import_batch_items SET status = 'COMMITTED', package_version_id = ? WHERE id = ?",
@@ -751,7 +736,8 @@ export class ImportService {
           source: 'batch',
         };
         // 异步安全扫描在事务外完成；BLOCK/QUARANTINE 抛错即整体中止，零版本入库
-        const gate = await this.packages.prepareScan(input);
+        // 阶段 4 P1：input 内容就是上一行 readFile 的 buffer，透传免去对象库重复整读
+        const gate = await this.packages.prepareScan(input, buffer);
         prepared.push({ input, gate, item });
       }
 
@@ -844,7 +830,7 @@ export class ImportService {
       items: { itemNo: number; ecosystem: string; name: string; version: string; archKey?: string; status: string; reasonCodes: string[]; issues: { message: string }[] }[];
     };
     const header = 'itemNo,ecosystem,name,version,status,reasonCodes,message,archKey';
-    const lines = report.items.map((item) =>
+    const lines = report.items.map((item): unknown[] =>
       [
         item.itemNo,
         item.ecosystem,
@@ -854,11 +840,9 @@ export class ImportService {
         item.reasonCodes.join('|'),
         item.issues.map((i) => i.message).join('；'),
         item.archKey || 'any',
-      ]
-        .map(csvCell)
-        .join(','),
+      ],
     );
-    return { contentType: 'text/csv; charset=utf-8', body: `\ufeff${[header, ...lines].join('\n')}` };
+    return { contentType: 'text/csv; charset=utf-8', body: csvDocument(header, lines.map((row) => row.map(String))) };
   }
 
   private requireBatch(batchId: string): BatchRow {

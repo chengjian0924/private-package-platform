@@ -139,6 +139,15 @@ export const DICTIONARY_DEFS: DictionaryDef[] = [
     hint: '每轮只补齐备份目录里缺失的包文件，不改动已存在的备份；保存后下一轮按新间隔执行，无需重启',
   },
   {
+    key: 'backup.gcDays',
+    group: 'backup',
+    label: '备份副本宽限回收（天）',
+    type: 'int',
+    min: 0,
+    max: 3650,
+    hint: '0=只增不删（默认，源被硬删除后副本仍永久保留）；>0 时每轮备份末尾回收「已不被任何版本引用且副本超过该天数」的文件，防止备份目录无限膨胀。仍被引用的副本无论多久都不删；回收动作写入审计 backup.objects.gc。环境变量基线为 BACKUP_GC_DAYS。机制B（backup.sh 整机归档）的天数/份数上限 RETAIN_DAYS/RETAIN_MAX 属外部脚本参数，不在字典内',
+  },
+  {
     key: 'missing.autoReport',
     group: 'missing',
     label: '缺包自动上报',
@@ -368,5 +377,25 @@ export class DictionaryService implements OnModuleInit {
       `字典已更新（${Object.keys(input).length} 项）：本进程即时生效，其他角色进程将在同步间隔内自动读取共享库`,
     );
     return this.describe();
+  }
+
+  /**
+   * 恢复默认：删除覆盖行使该项回到 env 基线（单 key 或全部），本进程即时套用、跨进程按同步间隔收敛。
+   * 幂等：覆盖行不存在也返回成功；未登记 key 直接拒绝，与保存同一白名单。
+   */
+  reset(key?: string): string[] {
+    if (key === undefined) {
+      const rows = this.db.all<DictRow>('SELECT key FROM sys_dictionary');
+      this.db.run('DELETE FROM sys_dictionary');
+      this.applyFromDb();
+      return rows.map((row) => row.key);
+    }
+    const registered = DICTIONARY_DEFS.some((def) => (def.key as string) === key);
+    if (!registered) {
+      throw new ApiError('SYS_VALIDATION', { key, reason: `未登记的字典项: ${key}` });
+    }
+    this.db.run('DELETE FROM sys_dictionary WHERE key = ?', key);
+    this.applyFromDb();
+    return [key];
   }
 }

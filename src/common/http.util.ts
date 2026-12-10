@@ -98,7 +98,10 @@ export function addSeconds(iso: string, seconds: number): string {
  *
  * 不用 Express 的 trust proxy：它会让 req.ip 取 XFF 第一段，正好是客户端可伪造的那段。
  */
-export function clientIp(req: Request): string {
+/** clientIp 实际只读三个字段：结构化入参，避免调用方为拿 IP 被迫依赖完整 Request 类型 */
+export type IpBearingRequest = Pick<Request, 'header' | 'socket' | 'ip'>;
+
+export function clientIp(req: IpBearingRequest): string {
   if (getConfig().deployMode === 'gateway') {
     const forwarded = req.header('x-forwarded-for');
     if (forwarded) {

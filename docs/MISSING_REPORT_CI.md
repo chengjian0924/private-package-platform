@@ -175,13 +175,13 @@ stage('上报缺包') {
 ### 本地手动跑（排查用，不需要令牌）
 
 ```bash
-node scripts/ci-report-missing.mjs --base http://127.0.0.1:3000 --dry-run
+node scripts/ci-report-missing.mjs --base http://127.0.0.1:3001 --dry-run
 ```
 
 输出示例：
 
 ```
-源鉴缺包上报 · 项目 svc-order · http://127.0.0.1:3000
+源鉴缺包上报 · 项目 svc-order · http://127.0.0.1:3001
 依赖来源：npm:package.json(38)，pypi:requirements.txt(6)
 声明依赖 44 个，命中缺口 3 个
 
