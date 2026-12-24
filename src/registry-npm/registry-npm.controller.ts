@@ -56,6 +56,17 @@ async function decodeBase64ToFile(encoded: string, destPath: string): Promise<vo
   }
 }
 
+/**
+ * 切分 `pkg/1.2.3`、`pkg/latest`、`@scope/pkg/1.2.3`：
+ * scoped 包名里第一个斜杠属于包名，只有第二个才是版本/标签分隔符。
+ */
+function splitPackagePath(path: string): { name: string; spec: string } {
+  const scoped = path.startsWith('@');
+  const slash = path.indexOf('/', scoped ? path.indexOf('/') + 1 : 0);
+  if (slash < 0) return { name: path, spec: '' };
+  return { name: path.slice(0, slash), spec: path.slice(slash + 1) };
+}
+
 /** 查询参数整数化并钳制到 [min,max]；非法/缺省回退默认值 */
 function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
   // 空串（?size=）经 Number('') 会得到 0，被钳到 min=1，导致 dshmarket 每页只拿到 1 条；
@@ -159,7 +170,8 @@ export class RegistryNpmController {
     }
 
     if (req.method === 'GET' || req.method === 'HEAD') {
-      const name = sub.replace(/^\//, '');
+      const path = sub.replace(/^\//, '');
+      const { name, spec } = splitPackagePath(path);
       if (!name) throw new ApiError('PKG_NOT_FOUND');
       let doc;
       try {
@@ -168,6 +180,18 @@ export class RegistryNpmController {
         // 只有“包不存在”才登记；其他异常（如数据损坏）照常抛出，不制造假缺失记录
         if (err instanceof ApiError && err.code === 'PKG_NOT_FOUND') this.noteMiss(req, name, '*');
         throw err;
+      }
+      // 版本级读取：`<name>/latest` 是 npm registry-fetch 的快捷端点，dshmarket 判更新
+      // 的第一跳就是它；`<name>/<version|tag>` 供 `npm install pkg@x.y.z` 解析。
+      // 缺失登记只按包名走（上面那个 catch）：latest 这类探测每次刷新都会问一遍，
+      // 把它记成缺失依赖会灌满待补列表。
+      if (spec) {
+        const tags = (doc['dist-tags'] ?? {}) as Record<string, string>;
+        const version = Object.hasOwn(tags, spec) ? tags[spec] : spec;
+        const manifest = (doc.versions ?? {})[version] as Record<string, unknown> | undefined;
+        if (!manifest) throw new ApiError('PKG_NOT_FOUND', { name, version: spec });
+        res.json(manifest);
+        return;
       }
       res.json(doc);
       return;

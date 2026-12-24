@@ -335,6 +335,65 @@ describe('npm / PyPI registry 协议（e2e）', () => {
     expect(badTag.body.error).toBe('SYS_VALIDATION');
   });
 
+  it('npm 版本级读取：/<name>/latest 与 /<name>/<version|tag> 返回该版本 manifest', async () => {
+    const doc = await request(ctx.baseUrl).get('/npm/e2e-npm-lib').expect(200);
+    const latest = doc.body['dist-tags'].latest as string;
+
+    // `<name>/latest` 是 npm registry-fetch 的快捷端点：dshmarket 判更新只打这一跳
+    const shortcut = await request(ctx.baseUrl).get('/npm/e2e-npm-lib/latest').expect(200);
+    expect(shortcut.body.version).toBe(latest);
+    expect(shortcut.body.name).toBe('e2e-npm-lib');
+    expect(shortcut.body.dist.tarball).toContain('/npm/e2e-npm-lib/-/');
+    // 与 packument 里同一版本的 manifest 完全一致，两个端点不许各算一套
+    expect(shortcut.body).toEqual(doc.body.versions[latest]);
+
+    const exact = await request(ctx.baseUrl).get('/npm/e2e-npm-lib/1.0.0').expect(200);
+    expect(exact.body.version).toBe('1.0.0');
+
+    const byTag = await request(ctx.baseUrl).get('/npm/e2e-npm-lib/beta').expect(200);
+    expect(byTag.body.version).toBe(doc.body['dist-tags'].beta);
+
+    const missVersion = await request(ctx.baseUrl).get('/npm/e2e-npm-lib/9.9.9').expect(404);
+    expect(missVersion.body.error).toBe('PKG_NOT_FOUND');
+    const missPackage = await request(ctx.baseUrl).get('/npm/e2e-never-published/latest').expect(404);
+    expect(missPackage.body.error).toBe('PKG_NOT_FOUND');
+  });
+
+  it('npm latest 含预发布段：同号迭代换 latest，正式版压过同号预发布', async () => {
+    const publish = async (version: string) => {
+      const tarball = await makeNpmTarball('e2e-intra-lib', version);
+      await request(ctx.baseUrl)
+        .put('/npm/e2e-intra-lib')
+        .auth(ADMIN.username, ctx.npmTokens[ADMIN.username])
+        .send({
+          name: 'e2e-intra-lib',
+          // 发布时指定的 latest 服务端不接受，latest 只按 semver 动态算
+          'dist-tags': { latest: version },
+          versions: { [version]: { version } },
+          _attachments: { [`e2e-intra-lib-${version}.tgz`]: { data: tarball.toString('base64') } },
+        })
+        .expect(201);
+    };
+
+    // 内网线靠同核心三段的预发布号迭代：只比 x.y.z 时这两版打平，先入库的会一直压着
+    await publish('1.88.8-intra.1');
+    await publish('1.88.8-intra.2');
+    const intra = await request(ctx.baseUrl).get('/npm/e2e-intra-lib').expect(200);
+    expect(intra.body['dist-tags'].latest).toBe('1.88.8-intra.2');
+    const shortcut = await request(ctx.baseUrl).get('/npm/e2e-intra-lib/latest').expect(200);
+    expect(shortcut.body.version).toBe('1.88.8-intra.2');
+
+    // 完整 semver 口径：1.88.8 正式版大于 1.88.8-intra.2
+    await publish('1.88.8');
+    const stable = await request(ctx.baseUrl).get('/npm/e2e-intra-lib').expect(200);
+    expect(stable.body['dist-tags'].latest).toBe('1.88.8');
+
+    // 核心三段变大依旧有效
+    await publish('1.88.9-intra.1');
+    const nextCore = await request(ctx.baseUrl).get('/npm/e2e-intra-lib').expect(200);
+    expect(nextCore.body['dist-tags'].latest).toBe('1.88.9-intra.1');
+  });
+
   it('PyPI twine 上传 → simple 索引 → 文件下载全链路', async () => {
     const wheelName = 'e2e_pypi_lib-1.0.0-py3-none-any.whl';
     const wheel = makeWheel('e2e-pypi-lib', '1.0.0');

@@ -751,7 +751,11 @@ export class PackagesService {
         },
       };
       time[row.version] = row.created_at;
-      if (!latest || semver.gt(semver.coerce(row.version) ?? '0.0.0', semver.coerce(latest) ?? '0.0.0')) {
+      // latest 按完整 semver 取最大（含预发布段），与 searchNpm 的 rcompare 同口径。
+      // 只比 core 三段时，同核心的 1.88.8-intra.2 与 intra.1 会打平，先入库的那版一直
+      // 压住后发的那版，内网线的迭代永远上不了 latest。semver.gt 对非法号会抛，所以先
+      // 验一次 valid：脏数据仍原样出现在 versions 里，只是不参与竞选。
+      if (semver.valid(row.version) !== null && (latest === null || semver.gt(row.version, latest))) {
         latest = row.version;
       }
     }
